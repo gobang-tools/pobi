@@ -1,0 +1,16 @@
+.git/
+graphify-out/
+**/.venv/
+**/.dart_tool/
+**/.idea/
+**/.gradle/
+**/node_modules/
+**/build/
+**/.build/
+**/__pycache__/
+**/xcuserdata/
+mobile/evidence/
+mobile/assets/finance/*.html
+mobile/android/app/src/main/res/
+mobile/ios/Runner/Assets.xcassets/
+previews/**/MaterialIcons-LICENSE.txt

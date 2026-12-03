@@ -1,0 +1,22 @@
+main, header {
+  max-width: 760px;
+}
+.reply, .summary {
+  background: #ebedfb;
+  color: #232e73;
+  border-radius: 3px 16px 16px 16px;
+  padding: 12px 16px;
+  margin: 14px 0 18px;
+  max-width: 56ch;
+  line-height: 1.6;
+}
+.card, .out, .section {
+  border-top-left-radius: 4px;
+}
+button, a.btn, .pick {
+  min-height: 48px;
+}
+:focus-visible {
+  outline: 3px solid #35449b;
+  outline-offset: 2px;
+}

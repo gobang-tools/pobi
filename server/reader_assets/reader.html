@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title · 포비 가격 비교</title>
+  <link rel="stylesheet" href="/reader-assets/reader.css">
+  <script src="/reader-assets/reader.js" defer></script>
+</head>
+<body>
+  <header><span class="mark" aria-hidden="true">R</span><b>포비</b><span class="section-name">가격 비교</span></header>
+  <main>
+    <p class="date">$sample$day 확인</p>
+    <h1>$title</h1>
+    <section aria-labelledby="calc-title" class="panel">
+      <h2 id="calc-title">내 쿠폰으로 계산하기</h2>
+      <p class="hint">상품 금액에서 추가로 쓸 수 있는 쿠폰만 입력해 주세요. 쿠폰이 없으면 0원이에요. 배송비는 내 주문서에 맞게 바꿀 수 있어요.</p>
+      <noscript>쿠폰 계산과 상품 요청을 이용하려면 브라우저의 자바스크립트를 켜 주세요.</noscript>
+      <form id="calculator">
+        $offers
+        <button class="primary">최종 금액 비교하기</button>
+      </form>
+      <div id="result" hidden role="status" aria-live="polite">
+        <strong id="winner"></strong><dl id="totals"></dl>
+      </div>
+      <p class="footnote">이 링크를 저장하면 다음에 같은 비교표를 다시 열 수 있어요. 실제 결제 금액은 구매 시점에 확인해 주세요.</p>
+    </section>
+    <section class="panel" aria-labelledby="ask-title">
+      <h2 id="ask-title">다음엔 뭘 비교해 볼까요?</h2>
+      <form id="suggestion">
+        <label for="product">상품명과 규격</label>
+        <input id="product" type="text" required minlength="2" maxlength="64" placeholder="예) 무향 세탁세제 2L" autocomplete="off">
+        <button class="secondary">이 상품 비교 요청하기</button>
+      </form>
+      <p id="feedback" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "pobi-mobile-tasks",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.cjs",
+  "scripts": {"test": "node --test"},
+  "openclaw": {"extensions": ["./index.cjs"]}
+}

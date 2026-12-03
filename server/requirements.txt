@@ -1,0 +1,5 @@
+cryptography==50.0.2
+PyJWT[crypto]==2.15.1
+keyring==25.7.0 ; sys_platform == "darwin"
+playwright==1.65.2
+dacon_submit_api @ https://cfiles.dacon.co.kr/competitions/api/dacon_submit_api-0.2.2-py3-none-any.whl#sha256=ce496ee197eb7db343415837e62c1a57f203d1fe5a3fe92968a42d90351f8455

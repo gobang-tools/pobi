@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>포비 · 내 카드와 보험</title>
+    <style>
+      :root {
+        accent-color: #35449b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f4f5fa;
+        color: #171b2c;
+        font:
+          16px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "Apple SD Gothic Neo",
+          sans-serif;
+      }
+      main,
+      header {
+        max-width: 930px;
+        margin: auto;
+        padding: 18px 22px;
+      }
+      header {
+        border-bottom: 1px solid #e1e3eb;
+        color: #232e73;
+        font-weight: 750;
+      }
+      h1 {
+        font-size: clamp(29px, 5vw, 41px);
+        letter-spacing: -0.055em;
+        margin: 10px 0 0;
+      }
+      h2 {
+        font-size: 19px;
+      }
+      h3 {
+        font-size: 16px;
+        margin: 11px 0 4px;
+      }
+      p {
+        margin: 5px 0 12px;
+      }
+      .sub,
+      small {
+        color: #5e6576;
+        font-size: 14px;
+      }
+      .section {
+        background: white;
+        border: 1px solid #e1e3eb;
+        border-radius: 14px;
+        padding: 16px 19px;
+        margin: 12px 0;
+      }
+      .screen-candidates {
+        scroll-margin-top: 12px;
+      }
+      .screen-candidates label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        line-height: 1.45;
+      }
+      .screen-candidates input {
+        flex: none;
+        width: 20px;
+        height: 20px;
+      }
+      .screen-candidates .primary:disabled {
+        opacity: 0.55;
+      }
+      .row,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .row {
+        justify-content: space-between;
+      }
+      .actions {
+        margin-top: 8px;
+      }
+      button,
+      a.btn {
+        font: inherit;
+        font-size: 14px;
+        font-weight: 650;
+        padding: 8px 13px;
+        border: 1px solid #c9cbd9;
+        border-radius: 9px;
+        background: white;
+        color: #232e73;
+        cursor: pointer;
+        min-height: 40px;
+        text-decoration: none;
+      }
+      .actions > a.btn:first-child,
+      .primary {
+        background: #35449b;
+        color: white;
+        border-color: #35449b;
+      }
+      .item {
+        border-top: 1px solid #e4e4ed;
+        padding: 11px 0;
+      }
+      .amount {
+        width: 110px;
+        padding: 6px;
+        border: 1px solid #abb0c0;
+        border-radius: 5px;
+        font: inherit;
+      }
+      .summary {
+        background: #ebedfb;
+        padding: 13px 15px;
+        border-radius: 9px;
+        color: #232e73;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .grid .section {
+        margin: 0;
+      }
+      #message {
+        color: #6a4524;
+      }
+      textarea {
+        width: 100%;
+        min-height: 75px;
+        font: inherit;
+      }
+      summary {
+        cursor: pointer;
+        padding: 6px 0;
+      }
+      a {
+        color: #35449b;
+      }
+      .hide {
+        visibility: hidden;
+      }
+      body.masked main {
+        visibility: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 680px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        main,
+        header {
+          padding: 13px;
+        }
+        .section {
+          padding: 13px;
+        }
+      }
+      /* conversation styles */
+    </style>
+  </head>
+  <body>
+    <header>포비</header>
+    <main>
+      <h1>내 카드와 보험</h1>
+      <p class="reply">어떤 카드와 보험을 비교할까요? 먼저 토스에서 보유 목록을 찾고, 빠진 조건은 발급사 자료에서 채워 볼게요.</p>
+      <div id="app"></div>
+      <input
+        id="sourcefile"
+        type="file"
+        accept=".tsv,.txt,text/plain,text/tab-separated-values"
+        hidden
+        aria-label="조회 표 파일"
+      />
+      <p role="status" id="message"></p>
+    </main>
+    <!-- portfolio -->
+  </body>
+</html>

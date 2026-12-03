@@ -1,0 +1,59 @@
+{
+  "toss": {
+    "name": "토스",
+    "web": "https://toss.im/",
+    "android": "viva.republica.toss",
+    "ios": "supertoss://"
+  },
+  "cardWeb": {
+    "name": "내카드한눈에",
+    "web": "https://www.payinfo.or.kr/"
+  },
+  "policyWeb": {
+    "name": "내보험찾아줌",
+    "web": "https://cont.insure.or.kr/cont_web/information/information.do"
+  },
+  "hyundai": {
+    "name": "현대카드",
+    "web": "https://www.hyundaicard.com/",
+    "android": "com.hyundaicard.appcard"
+  },
+  "woori": {
+    "name": "우리카드",
+    "web": "https://m.wooricard.com/",
+    "android": "com.wooricard.smartapp"
+  },
+  "shinhan": {
+    "name": "신한카드",
+    "web": "https://www.shinhancard.com/",
+    "android": "com.shcard.smartpay"
+  },
+  "samsungLife": {
+    "name": "삼성생명",
+    "web": "https://www.samsunglife.com/"
+  },
+  "zero3discount": {
+    "type": "publicProduct",
+    "name": "현대카드ZERO Edition3(할인형)",
+    "issuer": "현대카드",
+    "web": "https://www.hyundaicard.com/cpc/cr/CPCCR0201_01.hc?cardWcd=ZROE3",
+    "summary": "대상 가맹점의 기본 청구할인은 0.8%입니다. 전월 실적과 할인 한도 제한은 없습니다. 공과금·상품권 등 제외 거래를 확인하세요.",
+    "checked": "2026-11-26"
+  },
+  "every2discount": {
+    "type": "publicProduct",
+    "name": "카드의정석2 EVERY DISCOUNT",
+    "issuer": "우리카드",
+    "web": "https://pc.wooricard.com/ai-data/card_103729.html",
+    "summary": "기본 청구할인은 0.8%입니다. 지정 온라인 간편결제는 전월 실적과 월 한도를 충족하면 2% 추가 할인이 가능합니다. 투인원 체크결제와 제외 거래의 조건이 다릅니다.",
+    "checked": "2026-11-26"
+  },
+  "bbig": {
+    "type": "publicProduct",
+    "name": "신한카드 B.Big(삑)",
+    "issuer": "신한카드",
+    "web": "https://www.shinhancard.com/pconts/html/card/apply/credit/1187938_2207.html",
+    "summary": "지정 커피전문점의 할인율은 10%입니다. 하루 1회, 월 8회이며 결제 건당 1만 원까지 할인 대상입니다. 전월 실적 구간, 월 통합 한도와 입점 매장 제외 조건을 확인하세요.",
+    "checked": "2026-11-26"
+  }
+}

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="dev.pobi.shoppingprobe.FixtureActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+    <instrumentation android:name="dev.pobi.shoppingprobe.ProbeCanary"
+        android:targetPackage="${applicationId}" />
+</manifest>

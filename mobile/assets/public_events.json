@@ -1,0 +1,40 @@
+{
+  "kdca-health-talk-2026": {
+    "title": "건강 궁금증 톡",
+    "kind": "entry",
+    "organizer": "질병관리청",
+    "form_organizer": "국가건강정보포털",
+    "form_title": "일상 속 건강 궁금증, 톡(Talk) 터놓고 이야기해 주세요!",
+    "source_url": "https://health.kdca.go.kr/healthinfo/biz/health/ntcnInfo/notice/noticeView.do?notice_sn=281",
+    "form_url": "https://form.naver.com/response/A9ez79gXKd2",
+    "closes_at": "2026-12-09T18:00:00+09:00",
+    "announcement": "12월 16일 개별 안내 및 질병관리청 블로그",
+    "detail": "알고 싶은 건강정보를 제안하면 50명에게 2만 원 커피 쿠폰을 드려요. 당첨 안내용 이메일은 공식 신청서에 입력하세요.",
+    "auto_supported": true
+  },
+  "goodprice-survey-2026": {
+    "title": "착한가격업소 이용자 만족도 조사",
+    "kind": "entry",
+    "organizer": "행정안전부",
+    "form_title": "착한가격업소 및 홈페이지 이용자 만족도 설문조사",
+    "source_url": "https://www.goodprice.go.kr/cmnt/boardInfo.do?bbsId=BBSCTT_00101&bbscttSn=68",
+    "form_url": "https://docs.google.com/forms/d/e/1FAIpQLSc99EdUa6fRDl_CaspD-U_s2aanCI6pKRCewkIMXSikVtxFAQ/viewform?usp=send_form",
+    "closes_at": "2026-12-17T00:00:00+09:00",
+    "date_only": true,
+    "announcement": "12월 중 착한가격업소 홈페이지 공지",
+    "detail": "12월 16일까지 의견을 받아요. 우수 의견 3명에게 아이스크림 상품권, 추첨 100명에게 편의점 상품권을 드려요.",
+    "auto_supported": false
+  },
+  "seoul-future-sports-202612": {
+    "title": "서울퓨처랩 12월 퓨처 스포츠",
+    "kind": "reservation",
+    "organizer": "서울퓨처랩",
+    "form_title": "[서울퓨처랩] 12월 | 퓨처 스포츠",
+    "source_url": "https://yeyak.seoul.go.kr/web/reservation/selectReservView.do?rsv_svc_id=S261111105143975591",
+    "form_url": "https://yeyak.seoul.go.kr/web/reservation/selectReservView.do?rsv_svc_id=S261111105143975591",
+    "closes_at": "2026-12-31T16:29:00+09:00",
+    "announcement": "선착순 · 서울시 예약내역에서 확인",
+    "detail": "강서구 마곡동 무료 체험이에요. 공식 예약 화면에서 남은 회차와 참여자의 이름·연령을 확인하세요.",
+    "auto_supported": false
+  }
+}

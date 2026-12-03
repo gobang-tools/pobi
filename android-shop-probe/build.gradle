@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application' version '8.9.1'
+}
+
+android {
+    namespace 'dev.pobi.shoppingprobe'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'dev.pobi.shoppingprobe'
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    buildTypes {
+        canary {
+            initWith debug
+            applicationIdSuffix '.canary'
+        }
+    }
+}
+
+tasks.register('probeApk') {
+    dependsOn 'assembleDebug'
+    def source = fileTree(layout.buildDirectory.dir('outputs/apk/debug')) { include '*.apk' }
+    def destination = layout.buildDirectory.file('probe.apk')
+    inputs.files(source)
+    outputs.file(destination)
+    doLast {
+        java.nio.file.Files.copy(source.singleFile.toPath(), destination.get().asFile.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

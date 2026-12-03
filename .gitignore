@@ -1,0 +1,25 @@
+.venv/
+__pycache__/
+*.pyc
+*.sqlite*
+*.key
+*.pem
+.DS_Store
+.ruff_cache/
+server/.build/
+graphify-out/
+
+# Local credentials & signing artifacts
+.env
+.env.*
+*.p12
+*.p8
+*.mobileprovision
+
+# Generated Flutter / Xcode local path files
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins-dependencies
+mobile/evidence/
+mobile/ios/Flutter/Generated.xcconfig
+mobile/ios/Flutter/flutter_export_environment.sh

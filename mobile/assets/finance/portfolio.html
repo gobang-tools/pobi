@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>포비 · 내 카드와 보험</title>
+    <style>
+      :root {
+        accent-color: #35449b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f4f5fa;
+        color: #171b2c;
+        font:
+          16px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "Apple SD Gothic Neo",
+          sans-serif;
+      }
+      main,
+      header {
+        max-width: 930px;
+        margin: auto;
+        padding: 18px 22px;
+      }
+      header {
+        border-bottom: 1px solid #e1e3eb;
+        color: #232e73;
+        font-weight: 750;
+      }
+      h1 {
+        font-size: clamp(29px, 5vw, 41px);
+        letter-spacing: -0.055em;
+        margin: 10px 0 0;
+      }
+      h2 {
+        font-size: 19px;
+      }
+      h3 {
+        font-size: 16px;
+        margin: 11px 0 4px;
+      }
+      p {
+        margin: 5px 0 12px;
+      }
+      .sub,
+      small {
+        color: #5e6576;
+        font-size: 14px;
+      }
+      .section {
+        background: white;
+        border: 1px solid #e1e3eb;
+        border-radius: 14px;
+        padding: 16px 19px;
+        margin: 12px 0;
+      }
+      .screen-candidates {
+        scroll-margin-top: 12px;
+      }
+      .screen-candidates label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        line-height: 1.45;
+      }
+      .screen-candidates input {
+        flex: none;
+        width: 20px;
+        height: 20px;
+      }
+      .screen-candidates .primary:disabled {
+        opacity: 0.55;
+      }
+      .row,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .row {
+        justify-content: space-between;
+      }
+      .actions {
+        margin-top: 8px;
+      }
+      button,
+      a.btn {
+        font: inherit;
+        font-size: 14px;
+        font-weight: 650;
+        padding: 8px 13px;
+        border: 1px solid #c9cbd9;
+        border-radius: 9px;
+        background: white;
+        color: #232e73;
+        cursor: pointer;
+        min-height: 40px;
+        text-decoration: none;
+      }
+      .actions > a.btn:first-child,
+      .primary {
+        background: #35449b;
+        color: white;
+        border-color: #35449b;
+      }
+      .item {
+        border-top: 1px solid #e4e4ed;
+        padding: 11px 0;
+      }
+      .amount {
+        width: 110px;
+        padding: 6px;
+        border: 1px solid #abb0c0;
+        border-radius: 5px;
+        font: inherit;
+      }
+      .summary {
+        background: #ebedfb;
+        padding: 13px 15px;
+        border-radius: 9px;
+        color: #232e73;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .grid .section {
+        margin: 0;
+      }
+      #message {
+        color: #6a4524;
+      }
+      textarea {
+        width: 100%;
+        min-height: 75px;
+        font: inherit;
+      }
+      summary {
+        cursor: pointer;
+        padding: 6px 0;
+      }
+      a {
+        color: #35449b;
+      }
+      .hide {
+        visibility: hidden;
+      }
+      body.masked main {
+        visibility: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 680px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        main,
+        header {
+          padding: 13px;
+        }
+        .section {
+          padding: 13px;
+        }
+      }
+      main, header {
+  max-width: 760px;
+}
+.reply, .summary {
+  background: #ebedfb;
+  color: #232e73;
+  border-radius: 3px 16px 16px 16px;
+  padding: 12px 16px;
+  margin: 14px 0 18px;
+  max-width: 56ch;
+  line-height: 1.6;
+}
+.card, .out, .section {
+  border-top-left-radius: 4px;
+}
+button, a.btn, .pick {
+  min-height: 48px;
+}
+:focus-visible {
+  outline: 3px solid #35449b;
+  outline-offset: 2px;
+}
+
+    </style>
+  </head>
+  <body>
+    <header>포비</header>
+    <main>
+      <h1>내 카드와 보험</h1>
+      <p class="reply">어떤 카드와 보험을 비교할까요? 먼저 토스에서 보유 목록을 찾고, 빠진 조건은 발급사 자료에서 채워 볼게요.</p>
+      <div id="app"></div>
+      <input
+        id="sourcefile"
+        type="file"
+        accept=".tsv,.txt,text/plain,text/tab-separated-values"
+        hidden
+        aria-label="조회 표 파일"
+      />
+      <p role="status" id="message"></p>
+    </main>
+    <script>(()=>{var re={toss:{name:"\uD1A0\uC2A4",web:"https://toss.im/",android:"viva.republica.toss",ios:"supertoss://"},cardWeb:{name:"\uB0B4\uCE74\uB4DC\uD55C\uB208\uC5D0",web:"https://www.payinfo.or.kr/"},policyWeb:{name:"\uB0B4\uBCF4\uD5D8\uCC3E\uC544\uC90C",web:"https://cont.insure.or.kr/cont_web/information/information.do"},hyundai:{name:"\uD604\uB300\uCE74\uB4DC",web:"https://www.hyundaicard.com/",android:"com.hyundaicard.appcard"},woori:{name:"\uC6B0\uB9AC\uCE74\uB4DC",web:"https://m.wooricard.com/",android:"com.wooricard.smartapp"},shinhan:{name:"\uC2E0\uD55C\uCE74\uB4DC",web:"https://www.shinhancard.com/",android:"com.shcard.smartpay"},samsungLife:{name:"\uC0BC\uC131\uC0DD\uBA85",web:"https://www.samsunglife.com/"},zero3discount:{type:"publicProduct",name:"\uD604\uB300\uCE74\uB4DCZERO Edition3(\uD560\uC778\uD615)",issuer:"\uD604\uB300\uCE74\uB4DC",web:"https://www.hyundaicard.com/cpc/cr/CPCCR0201_01.hc?cardWcd=ZROE3",summary:"\uB300\uC0C1 \uAC00\uB9F9\uC810\uC758 \uAE30\uBCF8 \uCCAD\uAD6C\uD560\uC778\uC740 0.8%\uC785\uB2C8\uB2E4. \uC804\uC6D4 \uC2E4\uC801\uACFC \uD560\uC778 \uD55C\uB3C4 \uC81C\uD55C\uC740 \uC5C6\uC2B5\uB2C8\uB2E4. \uACF5\uACFC\uAE08\xB7\uC0C1\uD488\uAD8C \uB4F1 \uC81C\uC678 \uAC70\uB798\uB97C \uD655\uC778\uD558\uC138\uC694.",checked:"2026-11-26"},every2discount:{type:"publicProduct",name:"\uCE74\uB4DC\uC758\uC815\uC11D2 EVERY DISCOUNT",issuer:"\uC6B0\uB9AC\uCE74\uB4DC",web:"https://pc.wooricard.com/ai-data/card_103729.html",summary:"\uAE30\uBCF8 \uCCAD\uAD6C\uD560\uC778\uC740 0.8%\uC785\uB2C8\uB2E4. \uC9C0\uC815 \uC628\uB77C\uC778 \uAC04\uD3B8\uACB0\uC81C\uB294 \uC804\uC6D4 \uC2E4\uC801\uACFC \uC6D4 \uD55C\uB3C4\uB97C \uCDA9\uC871\uD558\uBA74 2% \uCD94\uAC00 \uD560\uC778\uC774 \uAC00\uB2A5\uD569\uB2C8\uB2E4. \uD22C\uC778\uC6D0 \uCCB4\uD06C\uACB0\uC81C\uC640 \uC81C\uC678 \uAC70\uB798\uC758 \uC870\uAC74\uC774 \uB2E4\uB985\uB2C8\uB2E4.",checked:"2026-11-26"},bbig:{type:"publicProduct",name:"\uC2E0\uD55C\uCE74\uB4DC B.Big(\uC091)",issuer:"\uC2E0\uD55C\uCE74\uB4DC",web:"https://www.shinhancard.com/pconts/html/card/apply/credit/1187938_2207.html",summary:"\uC9C0\uC815 \uCEE4\uD53C\uC804\uBB38\uC810\uC758 \uD560\uC778\uC728\uC740 10%\uC785\uB2C8\uB2E4. \uD558\uB8E8 1\uD68C, \uC6D4 8\uD68C\uC774\uBA70 \uACB0\uC81C \uAC74\uB2F9 1\uB9CC \uC6D0\uAE4C\uC9C0 \uD560\uC778 \uB300\uC0C1\uC785\uB2C8\uB2E4. \uC804\uC6D4 \uC2E4\uC801 \uAD6C\uAC04, \uC6D4 \uD1B5\uD569 \uD55C\uB3C4\uC640 \uC785\uC810 \uB9E4\uC7A5 \uC81C\uC678 \uC870\uAC74\uC744 \uD655\uC778\uD558\uC138\uC694.",checked:"2026-11-26"}};var le=Object.entries(re),h=Object.freeze({...Object.fromEntries(le.filter(([,e])=>e.type!=="publicProduct")),selectedScreen:{name:"\uB0B4\uAC00 \uC120\uD0DD\uD55C \uD654\uBA74"}}),V=Object.freeze(Object.fromEntries(le.filter(([,e])=>e.type==="publicProduct")));function H(e){if(e.kind!=="card")return null;let n=s=>s.normalize("NFKC").replace(/\s+/gu,"").toLowerCase(),t=n(e.issuer),o=s=>{let r=n(s);return r.startsWith(t)?r.slice(t.length):r};for(let[s,r]of Object.entries(V))if(n(r.issuer)===t&&o(r.name)===o(e.name))return{id:s,...r};return null}var I={card:"cardWeb",policy:"policyWeb"},Ee=["\uAE30\uC900\uC6D4","\uD544\uC694 \uC804\uC6D4 \uC2E4\uC801","\uD655\uC778\uB41C \uC804\uC6D4 \uC2E4\uC801"],B=["\uCE74\uD398","\uC628\uB77C\uC778 \uC1FC\uD551","\uB300\uC911\uAD50\uD1B5"];function ue(e){return{rate:e+" \uD560\uC778\uC728",min:e==="\uCE74\uD398"?"\uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561":e+" \uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561",cap:"\uB0A8\uC740 "+e+" \uD560\uC778 \uD55C\uB3C4"}}function q(e="\uCE74\uD398"){return B.includes(e)?[...Ee,...Object.values(ue(e))]:[]}var P={card:[...new Set(B.flatMap(q))],policy:["\uC6D4 \uBCF4\uD5D8\uB8CC","\uAC31\uC2E0\uC77C","\uBCF4\uC7A5 \uD56D\uBAA9","\uC9C0\uAE09 \uC870\uAC74","\uBCF4\uC7A5 \uD55C\uB3C4"]},K=e=>typeof e=="string"&&e.length>0&&e.length<=70&&!/[\u0000-\u001f<>]/u.test(e)&&!/(?:\d[\s-]*){7,}|@/u.test(e);function je(e,n){if(["\uC6D4 \uBCF4\uD5D8\uB8CC","\uBCF4\uC7A5 \uD55C\uB3C4","\uD544\uC694 \uC804\uC6D4 \uC2E4\uC801","\uD655\uC778\uB41C \uC804\uC6D4 \uC2E4\uC801","\uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561","\uB0A8\uC740 \uCE74\uD398 \uD560\uC778 \uD55C\uB3C4"].includes(e)||e.endsWith("\uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561")||e.endsWith("\uD560\uC778 \uD55C\uB3C4")){let t=String(n).match(/^(0|[1-9]\d{0,9}|[1-9]\d{0,2}(?:,\d{3}){1,3})\s*원?$/u);return t?Number(t[1].replaceAll(",","")):null}if(e.endsWith(" \uD560\uC778\uC728")){let t=String(n).match(/^(\d{1,2}(?:\.\d{1,2})?|100)\s*%?$/u);return t?Number(t[1]):null}if(e==="\uAE30\uC900\uC6D4")return/^20\d{2}-(0[1-9]|1[012])$/u.test(n)?n:null;if(e==="\uAC31\uC2E0\uC77C"){if(!/^20\d{2}-\d{2}-\d{2}$/u.test(n))return null;let t=new Date(n+"T00:00:00Z");return Number.isFinite(+t)&&t.toISOString().startsWith(n+"T")?n:null}return K(n)?n:null}var k=e=>e.replace(/\s+/gu,""),Y=e=>Object.keys(h).find(n=>!["toss","cardWeb","policyWeb","selectedScreen"].includes(n)&&k(h[n].name)===k(e));function de(e,n,t,o="\uCE74\uD398"){if(!B.includes(o)||H(e))return null;let{min:s,cap:r,rate:i}=ue(o),a=c=>e.values[c]?.value;return!Number.isSafeInteger(n)||n<=0||n>999999999||q(o).some(c=>a(c)==null||!e.values[c].fresh)||a("\uAE30\uC900\uC6D4")!==t?null:a("\uD655\uC778\uB41C \uC804\uC6D4 \uC2E4\uC801")<a("\uD544\uC694 \uC804\uC6D4 \uC2E4\uC801")||n<a(s)?0:Math.min(a(r),Math.floor(n*Math.round(a(i)*100)/1e4))}function W(e){return{month:e,batches:new Map,attempts:new Map,links:new Map}}function Pe(e,n){return e==="toss"||e==="selectedScreen"||e===I[n.kind]?!0:Y(n.issuer)===e&&(e==="samsungLife"?n.kind==="policy":n.kind==="card")}function R(e,n,t){if(!Object.hasOwn(h,n)||!Array.isArray(t?.rows)||t.rows.length>300)throw Error("\uBAA9\uB85D \uD615\uC2DD\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694.");let o=t.rows.map((i,a)=>{if(!Object.hasOwn(P,i?.kind)||!K(i.issuer)||!K(i.name)||!Pe(n,i))throw Error("\uCD9C\uCC98\uC640 \uD56D\uBAA9\uC774 \uB9DE\uC9C0 \uC54A\uC544 \uBC18\uC601\uD558\uC9C0 \uC54A\uC558\uC5B4\uC694.");let c={};for(let m of P[i.kind]){let F=je(m,i.values?.[m]??"");F!==null&&F!==""&&(c[m]=F)}let u=n!=="selectedScreen"&&["\uBCF8\uC778","\uAC00\uC871","\uACC4\uC57D\uC790","\uD53C\uBCF4\uD5D8\uC790"].includes(i.role)?i.role:null,d=typeof i.proof=="string"&&/^[a-zA-Z][a-zA-Z0-9_-]{2,63}$/.test(i.proof)&&u?i.proof:null;return{kind:i.kind,issuer:i.issuer,name:i.name,values:c,role:u,proof:d,source:n,index:a}}),s=new Set((Array.isArray(t.complete)?t.complete:[]).filter(i=>Object.hasOwn(I,i)&&(n==="toss"||I[i]===n)));if(!o.length&&!s.size)return!1;let r=e.batches.get(n);if(r){let i=c=>JSON.stringify([c.kind,c.issuer,c.role,c.proof,c.name,c.values]),a=new Map;for(let c of o)a.set(i(c),(a.get(i(c))??0)+1);for(let c of r.rows){if(s.has(c.kind))continue;let u=i(c),d=a.get(u)??0;d?a.set(u,d-1):o.push(c)}}return e.batches.set(n,{rows:o,complete:new Set([...r?.complete??[],...s])}),e.attempts.set(n,"\uC790\uB8CC \uBC18\uC601"),!0}var pe=["\uBCF4\uC7A5 \uD56D\uBAA9","\uC9C0\uAE09 \uC870\uAC74","\uBCF4\uC7A5 \uD55C\uB3C4"];function ce(e,n,t,o,s){let r=e.values[n];!r||!r.fresh&&s?(e.values[n]={value:t,source:o,fresh:s},e.conflicts.delete(n)):r.fresh===s&&r.value!==t&&(e.values[n]={value:null,source:null,fresh:s},e.conflicts.add(n))}function D(e){let n=new Map;for(let[t,o]of e.batches){let s=new Map;for(let r of o.rows){let i=JSON.stringify([t,r.kind,r.issuer,r.name,r.role,r.values]),a=s.get(i)??0;s.set(i,a+1);let c=r.proof?JSON.stringify([r.kind,k(r.issuer),r.role,r.proof]):JSON.stringify([i,a]),u=e.links.get(c)??c,d=n.get(u)??{...r,key:u,tokens:new Set,sources:new Set,values:{},conflicts:new Set,coverages:new Map};d.tokens.add(c),d.sources.add(t),d.role??=r.role,d.proof??=r.proof;for(let[m,F]of Object.entries(r.values))if(r.kind==="policy"&&pe.includes(m)){let Z=r.values["\uBCF4\uC7A5 \uD56D\uBAA9"];if(!Z)continue;let se=k(Z),_=d.coverages.get(se)??{name:Z,values:{},conflicts:new Set};ce(_,m,m==="\uBCF4\uC7A5 \uD56D\uBAA9"?_.name:F,t,!0),d.coverages.set(se,_)}else ce(d,m,F,t,r.kind!=="card"||r.values.\uAE30\uC900\uC6D4===e.month);n.set(u,d)}}for(let t of n.values()){for(let o of t.conflicts)delete t.values[o];for(let o of t.coverages.values())for(let s of o.conflicts)delete o.values[s];if(t.coverages.size===1){let o=t.coverages.values().next().value;Object.assign(t.values,o.values);for(let s of o.conflicts)t.conflicts.add(s)}}return[...n.values()]}function G(e,n){return e.key!==n.key&&e.kind===n.kind&&k(e.issuer)===k(n.issuer)&&k(e.name)===k(n.name)&&!(e.role&&n.role&&e.role!==n.role)&&!(e.proof&&n.proof&&e.proof!==n.proof)&&![...e.sources].some(t=>n.sources.has(t))}function Q(e){let n=new Map;for(let o of e){let s=JSON.stringify([o.kind,k(o.issuer),k(o.name)]),r=n.get(s)??[];r.push(o),n.set(s,r)}let t=[];for(let o of n.values()){if(o.length<2)continue;let s=(r,i)=>[...r.sources].some(a=>i.sources.has(a));for(let[r,i]of o.entries())for(let a of o.slice(r+1)){if(!G(i,a))continue;o.some(u=>u!==i&&u!==a&&(s(i,u)&&G(u,a)||s(a,u)&&G(i,u)))||t.push([i,a])}}return t}function fe(e,n,t){if(!Q(D(e)).some(([s,r])=>s.key===n.key&&r.key===t.key||s.key===t.key&&r.key===n.key))return!1;let o=n.key;for(let s of[...n.tokens,...t.tokens])e.links.set(s,o);return!0}function J(e,n="\uCE74\uD398"){return e.kind==="card"?q(n).filter(t=>!e.values[t]?.fresh):P.policy.filter(t=>pe.includes(t)?!e.coverages.size||[...e.coverages.values()].some(o=>!o.values[t]):!e.values[t])}function me(e,n="\uCE74\uD398"){return D(e).filter(t=>!Y(t.issuer)&&J(t,n).length)}function X(e,n="\uCE74\uD398"){if(!e.attempts.has("toss")&&!e.batches.has("toss"))return[{source:"toss",needs:["\uBCF4\uC720 \uCE74\uB4DC","\uAC00\uC785 \uBCF4\uD5D8"]}];let t=new Map,o=new Set([...e.batches.values()].flatMap(r=>[...r.complete])),s=(r,i)=>{let a=t.get(r)??new Set;for(let c of i)a.add(c);t.set(r,a)};for(let[r,i]of Object.entries(I))o.has(r)||s(i,[r==="card"?"\uBCF4\uC720 \uCE74\uB4DC \uBAA9\uB85D":"\uBCF4\uD5D8 \uC8FC\uACC4\uC57D \uBAA9\uB85D"]);for(let r of D(e)){let i=Y(r.issuer);if(!i)continue;let a=J(r,n);r.kind==="card"&&r.values.\uAE30\uC900\uC6D4?.value!==e.month&&!a.includes("\uAE30\uC900\uC6D4")&&a.push("\uAE30\uC900\uC6D4"),a.length&&s(i,a)}return[...t].map(([r,i])=>({source:r,needs:[...i]}))}async function he(e,n){let t=new Set;for(;;){let o=X(e).find(s=>!t.has(s.source));if(!o)return;t.add(o.source);try{let s=await n(o);if(s?.rows&&R(e,o.source,s))continue;e.attempts.set(o.source,"\uC790\uB8CC \uC218\uC2E0 \uB300\uAE30")}catch{e.attempts.set(o.source,"\uC870\uD68C \uBCF4\uB958")}}}var Me={\uBCF4\uD5D8\uD68C\uC0AC\uBA85:"\uBCF4\uD5D8\uC0AC",\uBCF4\uD5D8\uD68C\uC0AC:"\uBCF4\uD5D8\uC0AC",\uCE74\uB4DC\uC0AC\uBA85:"\uCE74\uB4DC\uC0AC",\uCE74\uB4DC\uD68C\uC0AC:"\uCE74\uB4DC\uC0AC",\uCE74\uB4DC\uC0C1\uD488\uBA85:"\uCE74\uB4DC\uBA85",\uBCF4\uD5D8\uC0C1\uD488\uBA85:"\uBCF4\uD5D8\uBA85",\uACC4\uC57D\uAD00\uACC4:"\uAD00\uACC4",\uCE74\uB4DC\uAD6C\uBD84:"\uAD00\uACC4",\uD61C\uD0DD\uAE30\uC900\uC6D4:"\uAE30\uC900\uC6D4",\uD2B9\uC57D\uBA85:"\uBCF4\uC7A5 \uD56D\uBAA9"},Ae=["\uCE74\uB4DC\uC0AC","\uBCF4\uD5D8\uC0AC","\uCE74\uB4DC\uBA85","\uBCF4\uD5D8\uBA85","\uC0C1\uD488\uBA85","\uAD00\uACC4",...P.card,...P.policy],ie=e=>Me[k(e)]??Ae.find(n=>k(n)===k(e));function ae(e,n){let t=Object.hasOwn(h,n)&&!["toss","cardWeb","policyWeb"].includes(n)?h[n].name:null,o=!!(e.\uBCF4\uD5D8\uC0AC||e.\uBCF4\uD5D8\uBA85||n==="samsungLife"||n==="policyWeb"),s=o?"policy":"card",r=e[o?"\uBCF4\uD5D8\uC0AC":"\uCE74\uB4DC\uC0AC"]||t,i=e[o?"\uBCF4\uD5D8\uBA85":"\uCE74\uB4DC\uBA85"]||e.\uC0C1\uD488\uBA85;if(!i||!r||e.\uCE74\uB4DC\uC0AC&&e.\uBCF4\uD5D8\uC0AC)throw Error("\uCE74\uB4DC\uC0AC\xB7\uCE74\uB4DC\uBA85 \uB610\uB294 \uBCF4\uD5D8\uC0AC\xB7\uC0C1\uD488\uBA85\uC774 \uC788\uB294 \uC870\uD68C \uC790\uB8CC\uAC00 \uD544\uC694\uD574\uC694.");return{kind:s,issuer:r,name:i,role:e.\uAD00\uACC4,values:Object.fromEntries(P[s].filter(a=>e[a]!==void 0).map(a=>[a,e[a]]))}}function ye(e,n){if(typeof e!="string"||e.length>1e5||!Object.hasOwn(h,n))throw Error("\uC870\uD68C \uC790\uB8CC\uC758 \uD06C\uAE30\uC640 \uCD9C\uCC98\uB97C \uD655\uC778\uD574 \uC8FC\uC138\uC694.");let t=e.trim().split(/\r?\n/u),o=[];if(t.some(s=>s.includes("	"))){let s;for(let r of t.filter(i=>i.trim())){let i=r.split("	").map(c=>c.trim()),a=i.map(ie);if(a.some(c=>["\uCE74\uB4DC\uBA85","\uBCF4\uD5D8\uBA85","\uC0C1\uD488\uBA85"].includes(c))&&(a.includes("\uCE74\uB4DC\uC0AC")||a.includes("\uBCF4\uD5D8\uC0AC")||!["toss","cardWeb","policyWeb"].includes(n))){let c=a.filter(Boolean);if(new Set(c).size!==c.length)throw Error("\uC911\uBCF5\uB41C \uC5F4 \uC81C\uBAA9\uC774 \uC788\uC5B4\uC694.");s=a;continue}if(!s||i.length!==s.length)throw Error("\uC5F4 \uC81C\uBAA9\uC744 \uD3EC\uD568\uD55C \uC870\uD68C \uD45C\uB97C \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");o.push(ae(Object.fromEntries(s.flatMap((c,u)=>c?[[c,i[u]]]:[])),n))}}else{let s={},r=()=>{Object.keys(s).length&&o.push(ae(s,n)),s={}};for(let i of t){if(!i.trim()){r();continue}let a=i.match(/^([^:：]{1,24})[:：]\s*(.*)$/u);if(!a)throw Error("\uC5F4 \uC81C\uBAA9\uC774 \uC788\uB294 \uD45C\uB098 \u2018\uD56D\uBAA9\uBA85: \uAC12\u2019 \uD615\uD0DC\uC758 \uC870\uD68C \uC790\uB8CC\uAC00 \uD544\uC694\uD574\uC694.");let c=ie(a[1].trim());if(c){if(Object.hasOwn(s,c))throw Error("\uC5EC\uB7EC \uC0C1\uD488\uC758 \uC870\uD68C \uC790\uB8CC\uB294 \uBE48 \uC904\uB85C \uAD6C\uBD84\uD574 \uC8FC\uC138\uC694.");s[c]=a[2].trim()}}r()}if(!o.length)throw Error("\uCE74\uB4DC\uC0AC\xB7\uCE74\uB4DC\uBA85 \uB610\uB294 \uBCF4\uD5D8\uC0AC\xB7\uC0C1\uD488\uBA85\uC774 \uC788\uB294 \uC870\uD68C \uC790\uB8CC\uAC00 \uD544\uC694\uD574\uC694.");return{rows:o,complete:[]}}var ve=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit"}),E=ve.format(new Date),p=W(E),C=!1,b=!1,A=null,O="\uCE74\uD398",z=2e4,g=null,y=null,w=document.querySelector("#app"),v=document.querySelector("#message");function l(e,n,t){let o=document.createElement(e);return n!=null&&(o.textContent=n),t&&(o.className=t),o}function S(e,n,t){let o=l("button",e,t);return o.onclick=n,o}function We(e,n){let t=l("a",e,"btn");return t.href=n,t.target="_blank",t.rel="noopener noreferrer",t}var M=()=>new URL(document.baseURI).origin==="https://documents.pobi.invalid",x=null,N=null,L=null,j=null,$=new Map,U=new Set,T=document.querySelector("#sourcefile");function ne(e,n){if(M()){let t=l("a",n,"btn");return t.href="https://sources.pobi.invalid/"+e,t}return We(n,e==="pdf"?"index.html":(h[e]??V[e]).web)}var ke=e=>e.toLocaleString("ko-KR")+"\uC6D0";function Se(e,n){return e.endsWith(" \uD560\uC778\uC728")?n+"%":typeof n=="number"?ke(n):n}function te(){L=j=null,N=null,T.value="",x=null,$.clear(),U.clear(),p=W(E),C=!1,b=!1,A=g=y=null,O="\uCE74\uD398",z=2e4,v.textContent="",f()}function Ne(e){L=j=null,M()&&U.add(e),p.attempts.set(e,M()?"\uCD9C\uCC98 \uC5F4\uAE30 \uC694\uCCAD \xB7 \uC790\uB8CC \uBBF8\uC218\uC2E0":e==="toss"?"\uD1A0\uC2A4 \uACF5\uC2DD \uC6F9 \uC548\uB0B4 \xB7 \uC790\uB8CC \uBBF8\uC218\uC2E0":"\uACF5\uC2DD \uC6F9 \uC5F4\uAE30 \uC694\uCCAD \xB7 \uC790\uB8CC \uBBF8\uC218\uC2E0"),g=e,y=null,setTimeout(f,0)}window.pobiSourceOpened=(e,n)=>{if(!(!Object.hasOwn(h,e)||!["app","web","missing","failed"].includes(n))&&U.has(e)){if(x){$.set(e,n);return}!C||b||(U.delete(e),p.attempts.set(e,{app:"\uC124\uCE58 \uC571 \uC5F4\uB9BC \xB7 \uC790\uB8CC \uBBF8\uC218\uC2E0",web:"\uACF5\uC2DD \uC6F9 \uC8FC\uC18C \uC5F4\uB9BC \xB7 \uC790\uB8CC \uBBF8\uC218\uC2E0",missing:"\uC571 \uC5C6\uC74C \xB7 \uACF5\uC2DD \uC870\uD68C \uAC00\uB2A5",failed:"\uC5F4\uAE30 \uC2E4\uD328 \xB7 \uB2E4\uC2DC \uC2DC\uB3C4 \uAC00\uB2A5"}[n]),f())}};function ee(e,n){let t=ne(e,n);return t.addEventListener("click",()=>{C=!0,Ne(e)}),t}function Le({source:e}){let n={kind:"card",issuer:"\uD604\uB300\uCE74\uB4DC",name:"\uAC00\uC0C1 \uB370\uC77C\uB9AC",role:"\uBCF8\uC778",proof:"example-H1"},t={kind:"card",issuer:"\uC6B0\uB9AC\uCE74\uB4DC",name:"\uAC00\uC0C1 \uBCA0\uC774\uC9C1",role:"\uBCF8\uC778",proof:"example-W1"},o={kind:"policy",issuer:"\uC0BC\uC131\uC0DD\uBA85",name:"\uAC00\uC0C1 \uC548\uC2EC\uBCF4\uD5D8",role:"\uACC4\uC57D\uC790",proof:"example-P1"},s={\uAE30\uC900\uC6D4:E,"\uCE74\uD398 \uD560\uC778\uC728":10,"\uC628\uB77C\uC778 \uC1FC\uD551 \uD560\uC778\uC728":1,"\uC628\uB77C\uC778 \uC1FC\uD551 \uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561":0,"\uB0A8\uC740 \uC628\uB77C\uC778 \uC1FC\uD551 \uD560\uC778 \uD55C\uB3C4":3e3,"\uD544\uC694 \uC804\uC6D4 \uC2E4\uC801":3e5,"\uD655\uC778\uB41C \uC804\uC6D4 \uC2E4\uC801":374e3,"\uAC74\uB2F9 \uCD5C\uC18C \uACB0\uC81C\uAE08\uC561":1e3},r={"\uC6D4 \uBCF4\uD5D8\uB8CC":37e3,\uAC31\uC2E0\uC77C:"2027-11-30","\uBCF4\uC7A5 \uD56D\uBAA9":"\uACE8\uC808\uC9C4\uB2E8\uBE44","\uC9C0\uAE09 \uC870\uAC74":"\uC57D\uAD00\uC0C1 \uACE8\uC808 \uC9C4\uB2E8","\uBCF4\uC7A5 \uD55C\uB3C4":3e5};return e==="toss"?{rows:[{...n,values:s},{...t,values:{...s,"\uC628\uB77C\uC778 \uC1FC\uD551 \uD560\uC778\uC728":5,"\uCE74\uD398 \uD560\uC778\uC728":2,"\uB0A8\uC740 \uCE74\uD398 \uD560\uC778 \uD55C\uB3C4":5e3}},{...o,values:r}],complete:["card"]}:e==="policyWeb"?{rows:[o,{kind:"policy",issuer:"\uAC00\uC0C1 B\uBCF4\uD5D8",name:"\uAC00\uC0C1 \uAC74\uAC15\uBCF4\uD5D8",role:"\uD53C\uBCF4\uD5D8\uC790",proof:"example-P2",values:{"\uBCF4\uC7A5 \uD56D\uBAA9":"\uACE8\uC808\uC9C4\uB2E8\uBE44"}}],complete:["policy"]}:e==="hyundai"?{rows:[{...n,values:{\uAE30\uC900\uC6D4:E,"\uB0A8\uC740 \uCE74\uD398 \uD560\uC778 \uD55C\uB3C4":1800}}]}:null}function we(e,n){let t=de(e,z,E,O);n.append(l("strong",t===null?"\uC608\uC0C1 \uD560\uC778 \uBBF8\uD655\uC778":ke(t)+" \uC608\uC0C1 \uD560\uC778"))}function be(e,n){let t=l("section",null,"section");if(t.append(l("h2",e==="card"?"\uB0B4 \uCE74\uB4DC \uBE44\uAD50":"\uB0B4 \uBCF4\uD5D8 \uBE44\uAD50")),!n.length){let o=[...p.batches.values()].some(s=>s.complete.has(e));return t.append(l("p",o?"\uC774 \uC870\uD68C \uBC94\uC704\uC5D0\uC11C \uD655\uC778\uB41C \uD56D\uBAA9 0\uAC74":"\uBCF4\uC720 \uBAA9\uB85D \uBBF8\uD655\uC778","sub")),t}if(e==="card"){let o=l("select");o.setAttribute("aria-label","\uD61C\uD0DD \uBE44\uAD50 \uC5C5\uC885");for(let i of B){let a=l("option",i);a.value=i,o.append(a)}o.value=O,o.onchange=()=>{O=o.value,f()};let s=l("label"," \uACB0\uC81C \uC608\uC815\uC561 ");t.append(o);let r=l("input",null,"amount");r.inputMode="numeric",r.value=String(z??""),r.setAttribute("aria-label",O+" \uACB0\uC81C \uC608\uC815\uC561"),r.oninput=()=>{z=/^[1-9]\d{0,8}$/.test(r.value)?Number(r.value):null;for(let[i,a]of[...t.querySelectorAll(".forecast")].entries())a.replaceChildren(),we(n[i],a)},s.append(r,document.createTextNode(" \uC6D0")),t.append(s)}for(let o of n){let s=l("article",null,"item");if(s.append(l("h3",o.name),l("small",o.issuer+" \xB7 "+(o.role?o.role+" \xB7 ":"")+[...o.sources].map(c=>h[c].name).join(" + "))),e==="card"){let c=l("div",null,"forecast");we(o,c),s.append(c)}let r=H(o);if(r){let c=l("div",null,"public-terms");c.append(l("strong","\uACF5\uC2DD \uC0C1\uD488 \uC870\uAC74"),l("p",r.summary),ne(r.id,"\uC0C1\uD488\uC124\uBA85 \uC6D0\uBB38"),l("small"," \uD655\uC778\uC77C "+r.checked)),s.append(c)}let i=l("details");i.append(l("summary",e==="card"?"\uD61C\uD0DD \uC870\uAC74\uACFC \uCD9C\uCC98":"\uBCF4\uC7A5 \uC870\uAC74\uACFC \uCD9C\uCC98"));let a=e==="card"?q(O).map(c=>[c,o]):P.policy.slice(0,2).map(c=>[c,o]);if(e==="policy")for(let c of o.coverages.size?o.coverages.values():[o])a.push(...P.policy.slice(2).map(u=>[u,c]));for(let[c,u]of a){let d=u.values[c],m=d?Se(c,d.value)+" \xB7 "+h[d.source].name+(d.fresh?"":" \xB7 \uAE30\uC900\uC6D4 \uC7AC\uD655\uC778"):u.conflicts.has(c)?"\uCD9C\uCC98 \uAC04 \uAC12\uC774 \uB2E4\uB984":"\uBBF8\uD655\uC778";i.append(l("p",c+" \xB7 "+m,"sub"))}e==="policy"&&o.coverages.size&&s.append(l("p",[...o.coverages.values()].map(c=>c.name).join(" \xB7 "))),s.append(i),t.append(s)}return t}function ze(e){let n=l("section",null,"section");n.append(l("h2",h[e].name+" \uC870\uD68C \uD45C \uAC00\uC838\uC624\uAE30"),l("p","\uC870\uD68C \uACB0\uACFC\uC5D0\uC11C \uBCF5\uC0AC\uD560 \uC218 \uC788\uB294 \uD45C\uB098 \u2018\uD56D\uBAA9\uBA85: \uAC12\u2019 \uD615\uC2DD\uC758 \uB0B4\uC6A9\uC744 \uBD99\uC5EC\uB123\uC73C\uC138\uC694. \uAE30\uAE30\uC5D0\uC11C \uC0C1\uD488\uBA85\uACFC \uBE44\uAD50 \uD56D\uBAA9\uB9CC \uACE8\uB77C \uC77D\uC5B4\uC694.","sub"));let t=l("textarea");t.placeholder="\uCE74\uB4DC\uC0AC\xB7\uCE74\uB4DC\uBA85 \uB610\uB294 \uBCF4\uD5D8\uC0AC\xB7\uC0C1\uD488\uBA85 \uC5F4\uC774 \uC788\uB294 \uD45C",t.autocomplete="off",t.spellcheck=!1,t.setAttribute("aria-label","\uBCF5\uC0AC\uD55C \uC870\uD68C \uD45C");let o=S("\uD45C \uD655\uC778",()=>{try{xe(e,t.value)}catch(s){t.value="",v.textContent=s.message}});if(!y)n.append(t,o,S("\uC870\uD68C \uD45C \uD30C\uC77C \uC120\uD0DD",()=>{N={source:e},T.value="",T.click()}));else{let s=y.batch.rows;for(let[r,i]of[["card","\uCE74\uB4DC"],["policy","\uBCF4\uD5D8"]]){if(!s.some(u=>u.kind===r)||!(e==="toss"||e===(r==="card"?"cardWeb":"policyWeb")))continue;let a=l("input");a.type="checkbox",a.checked=y.batch.complete.includes(r),a.onchange=()=>{y.batch.complete=y.batch.complete.filter(u=>u!==r),a.checked&&y.batch.complete.push(r)};let c=l("label");c.append(a,document.createTextNode(" \uC774 \uCD9C\uCC98\uC5D0 \uD45C\uC2DC\uB41C "+i+" \uBAA9\uB85D \uC804\uCCB4\uB97C \uAC00\uC838\uC654\uC5B4\uC694")),n.append(c)}n.append(l("p",s.length+"\uAC1C \uD56D\uBAA9 \xB7 "+s.slice(0,4).map(r=>r.name).join(", ")),S("\uC120\uD0DD\uD55C \uD45C \uBC18\uC601",()=>{R(p,e,y.batch),y=g=null,v.textContent="\uC0AC\uC6A9\uC790\uAC00 \uC81C\uACF5\uD55C \uD45C\uB97C \uBC18\uC601\uD588\uC5B4\uC694. \uB2E4\uB978 \uBBF8\uC870\uD68C \uD56D\uBAA9\uC774 \uC788\uC744 \uC218 \uC788\uC5B4\uC694.",f()},"primary"))}return n.append(S("\uB2EB\uAE30",()=>{y=g=null,f()})),n}function xe(e,n){let t=ye(n,e),o=W(E);R(o,e,t),y={source:e,batch:{rows:o.batches.get(e).rows,complete:[]}},v.textContent="",f()}function ge(){let e=l("a","\uBAA9\uB85D \uD654\uBA74 \uC120\uD0DD","btn"),n="https://sources.pobi.invalid/screen/";return e.href=n,e.addEventListener("click",()=>{let t=Array.from(crypto.getRandomValues(new Uint8Array(16)),s=>s.toString(16).padStart(2,"0")).join(""),o=[t.slice(0,8),t.slice(8,12),t.slice(12,16),t.slice(16,20),t.slice(20)].join("-");e.href=n+o,L=o,j=null,w.querySelector(".screen-candidates")?.remove(),v.textContent="\uCE74\uB4DC \uB610\uB294 \uBCF4\uD5D8 \uBAA9\uB85D \uC774\uBBF8\uC9C0 \uD55C \uC7A5\uC744 \uC120\uD0DD\uD558\uC138\uC694."}),e}window.pobiScreenRead=(e,n,t)=>{if(!(!L||e!==L||x||document.hidden||b)){if(L=j=null,n==="cancelled"){v.textContent="\uD654\uBA74 \uC120\uD0DD\uC744 \uCDE8\uC18C\uD588\uC5B4\uC694.",f();return}if(n!=="read"||!Array.isArray(t)||!t.length){v.textContent="\uD655\uC778 \uD544\uC694 \xB7 \uAE30\uAD00\uACFC \uC0C1\uD488\uC744 \uD568\uAED8 \uC77D\uC744 \uC218 \uC788\uB294 \uBAA9\uB85D \uD654\uBA74\uC744 \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.",f();return}try{let o=W(E);R(o,"selectedScreen",{rows:t,complete:[]}),j=o.batches.get("selectedScreen").rows,C=!0,y=g=null,v.textContent="",f(),w.querySelector(".screen-candidates")?.scrollIntoView({block:"start"})}catch{v.textContent="\uD655\uC778 \uD544\uC694 \xB7 \uC77D\uC740 \uD56D\uBAA9\uC744 \uAD6C\uBD84\uD560 \uC218 \uC5C6\uC5B4\uC694.",f()}}};function Fe(){let e=l("section",null,"section screen-candidates");e.append(l("h2","\uD654\uBA74\uC5D0\uC11C \uC77D\uC740 \uD6C4\uBCF4"),l("p","\uB0B4\uAC00 \uBCF4\uC720\uD55C \uD56D\uBAA9\uB9CC \uC120\uD0DD\uD558\uC138\uC694. \uD654\uBA74 \uBC16\uC758 \uC0C1\uD488\uACFC \uC870\uAC74\uC740 \uBBF8\uD655\uC778\uC73C\uB85C \uB0A8\uC544\uC694.","sub"));let n=S("\uC120\uD0DD\uD55C \uD56D\uBAA9 \uBC18\uC601",()=>{let o=t.filter(s=>s.box.checked).map(s=>s.row);o.length&&(R(p,"selectedScreen",{rows:o,complete:[]}),j=null,v.textContent=o.length+"\uAC1C \uD56D\uBAA9\uC744 \uBE44\uAD50\uC5D0 \uBC18\uC601\uD588\uC5B4\uC694.",f())},"primary");n.disabled=!0;let t=j.map(o=>{let s=l("label"),r=l("input");r.type="checkbox",r.onchange=()=>{n.disabled=!t.some(({box:i})=>i.checked)},s.append(r,document.createTextNode(" "+(o.kind==="card"?"\uCE74\uB4DC":"\uBCF4\uD5D8")+" \xB7 "+o.issuer+" \xB7 "+o.name)),e.append(s);for(let[i,a]of Object.entries(o.values))e.append(l("p",i+" \xB7 "+Se(i,a),"sub"));return{box:r,row:o}});return e.append(n,S("\uD6C4\uBCF4 \uBC84\uB9AC\uAE30",()=>{j=null,v.textContent="",f()})),e}T.onchange=async()=>{let e=N,n=T.files?.[0];if(T.value="",!(!e||!n))try{if(document.hidden&&await new Promise(o=>{let s=()=>{document.hidden||(document.removeEventListener("visibilitychange",s),o())};document.addEventListener("visibilitychange",s)}),x&&await oe(),n.size>4e5)throw Error("400KB \uC774\uD558\uC758 \uC870\uD68C \uC790\uB8CC\uB97C \uC120\uD0DD\uD574 \uC8FC\uC138\uC694.");let t=await n.text();e===N&&C&&!b&&!x&&g===e.source&&xe(g,t)}catch(t){e===N&&!x&&(v.textContent=t.message)}finally{e===N&&(N=null)}};function f(){if(x)return;if(E=ve.format(new Date),p.month=E,w.replaceChildren(),!C){let c=l("section",null,"section");c.append(l("h2","\uD1A0\uC2A4\uC5D0\uC11C \uC2DC\uC791"),l("p",M()&&window.pobiCanPickScreen?"\uD1A0\uC2A4\uC5D0\uC11C \uB0B4 \uCE74\uB4DC\uB098 \uBCF4\uD5D8 \uBAA9\uB85D\uC744 \uCEA1\uCC98\uD55C \uB4A4 \uB3CC\uC544\uC624\uC138\uC694. \u2018\uBAA9\uB85D \uD654\uBA74 \uC120\uD0DD\u2019\uC5D0\uC11C \uC0AC\uC9C4 \uD55C \uC7A5\uC744 \uACE0\uB974\uBA74 \uC774 iPhone\uC5D0\uC11C \uC77D\uC5B4\uC694.":"\uC5F0\uACB0\uD55C \uCE74\uB4DC\uC640 \uBCF4\uD5D8\uC744 \uD655\uC778\uD558\uC138\uC694. \uAC1C\uC778 \uBAA9\uB85D\uC744 \uC9C1\uC811 \uBC1B\uB294 \uD1A0\uC2A4 \uC5F0\uB3D9\uC740 \uC544\uC9C1 \uC5F0\uACB0\uB418\uC9C0 \uC54A\uC558\uC5B4\uC694.","sub"));let u=l("div",null,"actions");u.append(ee("toss",M()?"\uD1A0\uC2A4 \uC5F4\uACE0 \uC870\uD68C \uC2DC\uC791":"\uD1A0\uC2A4 \uACF5\uC2DD \uC548\uB0B4 \uC5F4\uAE30"),S("\uD1A0\uC2A4 \uC5C6\uC774 \uACF5\uC2DD \uC6F9\uC73C\uB85C",()=>{C=!0,p.attempts.set("toss","\uAC74\uB108\uB700"),f()}),S("\uC608\uC2DC \uBE44\uAD50 \uBCF4\uAE30",async()=>{C=!0,b=!0,await he(p,Le),f()})),M()&&window.pobiCanPickScreen&&u.append(ge()),c.append(u),w.append(c);return}let e=D(p);w.append(l("p",b?"\uD569\uC131 \uC790\uB8CC \uC608\uC2DC \xB7 \uC2E4\uC81C \uACC4\uC815\uACFC \uBD84\uB9AC":"\uB0B4 \uC870\uD68C \xB7 \uB0B4\uAC00 \uD655\uC778\uD55C \uC790\uB8CC\uB97C \uAE30\uAE30\uC5D0\uC11C \uBE44\uAD50","summary")),!b&&M()&&window.pobiCanPickScreen&&(w.append(ge()),j&&w.append(Fe()));let n=l("div",null,"grid");n.append(be("card",e.filter(c=>c.kind==="card")),be("policy",e.filter(c=>c.kind==="policy"))),w.append(n);let t=new Map;for(let c of e.filter(u=>u.kind==="policy"))for(let[u,d]of c.coverages){let m=t.get(u)??{name:d.name,set:new Set};m.set.add(c.key),t.set(u,m)}for(let{name:c,set:u}of t.values())u.size>1&&w.append(l("p",c+" \xB7 "+u.size+"\uAC1C \uAE30\uB85D\uC5D0\uC11C \uBC1C\uACAC. \uAC19\uC740 \uACC4\uC57D\uC778\uC9C0, \uC9C0\uAE09 \uC870\uAC74\uC774 \uACB9\uCE58\uB294\uC9C0 \uD655\uC778\uD558\uC138\uC694.","summary"));for(let[c,u]of Q(e)){let d=l("p",c.issuer+" "+c.name+" \xB7 "+[...c.sources,...u.sources].map(m=>h[m].name).join(" / ")+" ");d.append(S("\uB3D9\uC77C \uD56D\uBAA9\uC73C\uB85C \uD655\uC778",()=>{fe(p,c,u),f()})),w.append(d)}let o=l("section",null,"section");o.append(l("h2","\uBCF4\uC644\uD560 \uC870\uD68C"));let s=X(p,O);A&&!s.some(c=>c.source===A)&&s.push({source:A,needs:["\uBCF4\uC720 \uBAA9\uB85D \uCD94\uAC00 \uD655\uC778"]});let r=me(p,O);for(let c of r)o.append(l("p",c.issuer+" \xB7 \uC9C0\uC6D0 \uACBD\uB85C \uBBF8\uB4F1\uB85D \xB7 "+J(c,O).join(" \xB7 "),"sub"));!s.length&&!r.length&&o.append(l("p","\uD655\uC778\uB41C \uBC94\uC704\uC5D0\uC11C \uB354 \uD544\uC694\uD55C \uC870\uD68C\uAC00 \uC5C6\uC5B4\uC694.","sub"));for(let c of s){let u=l("div",null,"item");if(u.append(l("strong",h[c.source].name),l("div",c.needs.join(" \xB7 "),"sub")),!b){let d=l("div",null,"actions");d.append(ee(c.source,"\uC870\uD68C \uC5F4\uAE30"),S("\uC870\uD68C \uD45C \uAC00\uC838\uC624\uAE30",()=>{g=c.source,y=null,f()})),u.append(d)}o.append(u)}if(!b){let c=l("select");c.setAttribute("aria-label","\uCD94\uAC00 \uCE74\uB4DC\uC0AC");for(let d of["hyundai","woori","shinhan"]){let m=l("option",h[d].name);m.value=d,c.append(m)}let u=l("details");u.append(l("summary","\uBE60\uC9C4 \uCE74\uB4DC\uC0AC \uCD94\uAC00"),c,S("\uCD94\uAC00",()=>{A=c.value,f()})),o.append(u)}w.append(o),!b&&g&&w.append(ze(g));let i=l("section",null,"section");i.append(l("h2","\uCD9C\uCC98\uBCC4 \uC0C1\uD0DC"));for(let[c,u]of p.attempts){let d=l("p",h[c].name+" \xB7 "+u+" ");!b&&c==="toss"&&d.append(ee(c,M()?"\uD1A0\uC2A4 \uB2E4\uC2DC \uC5F4\uAE30":"\uD1A0\uC2A4 \uACF5\uC2DD \uC548\uB0B4 \uC5F4\uAE30"),S("\uD1A0\uC2A4 \uD45C \uAC00\uC838\uC624\uAE30",()=>{g=c,y=null,f()})),i.append(d)}w.append(i);let a=l("div",null,"actions");a.append(ne("pdf","\uBCF4\uC870 \uC790\uB8CC\uB85C PDF \uB300\uC870"),S(b?"\uC608\uC2DC \uB2EB\uAE30":"\uC870\uD68C \uB05D\uB0B4\uACE0 \uBE44\uC6B0\uAE30",te)),w.append(a)}function Oe(){if(L=j=null,document.body.classList.add("masked"),!C||x)return;let e={batches:[...p.batches].map(([o,s])=>[o,{rows:s.rows,complete:[...s.complete]}]),attempts:[...p.attempts],links:[...p.links],demo:b,extra:A,amount:z,category:O,selection:g},n=new TextEncoder().encode(JSON.stringify(e)),t={};x=t,p=W(E),C=b=!1,A=g=y=null,z=null,w.replaceChildren(),v.textContent="",t.result=(async()=>{try{let o=crypto.getRandomValues(new Uint8Array(12)),s=await crypto.subtle.generateKey({name:"AES-GCM",length:256},!1,["encrypt","decrypt"]);return{key:s,iv:o,data:await crypto.subtle.encrypt({name:"AES-GCM",iv:o},s,n)}}finally{n.fill(0)}})().catch(()=>null)}async function oe(){if(document.hidden)return;document.body.classList.remove("masked");let e=x;if(e)try{let n=await e.result;if(!n)throw Error();let t=new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:n.iv},n.key,n.data)),o;try{o=JSON.parse(new TextDecoder().decode(t))}finally{t.fill(0)}if(e!==x||document.hidden||document.body.classList.contains("masked"))return;p=W(E);for(let[s,r]of o.batches)p.batches.set(s,{rows:r.rows,complete:new Set(r.complete)});p.attempts=new Map(o.attempts),p.links=new Map(o.links),C=!0,{demo:b,extra:A,amount:z,category:O,selection:g}=o,x=null;for(let[s,r]of $)window.pobiSourceOpened(s,r);$.clear(),f()}catch{e===x&&(te(),v.textContent="\uC870\uD68C \uB0B4\uC6A9\uC744 \uBCF5\uAD6C\uD560 \uC218 \uC5C6\uC5B4 \uBE44\uC6E0\uC5B4\uC694.")}}window.pobiPortfolioBackground=Oe;window.pobiPortfolioForeground=oe;document.addEventListener("visibilitychange",()=>document.hidden?Oe():oe());window.addEventListener("pagehide",te);f();})();
+</script>
+  </body>
+</html>

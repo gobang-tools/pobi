@@ -1,0 +1,16 @@
+{
+  "id": "pobi-mobile-tasks",
+  "name": "포비 작업",
+  "description": "소유자 개인 DM에서 등록된 모바일 작업을 접수하고 조회합니다.",
+  "activation": {"onStartup": true},
+  "contracts": {"commands": ["pobi"]},
+  "configSchema": {
+    "type": "object", "additionalProperties": false, "required": ["ownerId"],
+    "properties": {
+      "ownerId": {"type":"string","pattern":"^[0-9]{5,25}$"},
+      "accountId": {"type":"string","minLength":1,"maxLength":100},
+      "dmChannelId": {"type":"string","pattern":"^[0-9]{5,25}$"},
+      "port": {"type":"integer","minimum":1,"maximum":65535}
+    }
+  }
+}
