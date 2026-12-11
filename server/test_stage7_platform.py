@@ -61,8 +61,11 @@ class Stage7PlatformTests(unittest.TestCase):
 
         iphone = build_conversational_setup_guide('아이폰 프로맥스에서 서버로 돌리려면?')
         self.assertTrue(iphone['matched'])
-        self.assertIn('8GB', iphone['answer'])
+        # The app is a remote: AI and browser run on the Mac/PC, never on the phone.
+        self.assertIn('리모컨', iphone['answer'])
         self.assertIn('30초', iphone['answer'])
+        self.assertNotIn('온디바이스', iphone['answer'])
+        self.assertNotIn('E4B Q4', iphone['answer'])
 
         android = build_conversational_setup_guide('안드로이드 공기계 24시간 서버 사양')
         self.assertTrue(android['matched'])

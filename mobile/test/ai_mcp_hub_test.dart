@@ -492,8 +492,9 @@ void main() {
 
     await t.scrollUntilVisible(find.text('윈도우 PC 사양별 AI · 서버 추천'), 200, scrollable: tab3List);
     expect(find.text('윈도우 PC 사양별 AI · 서버 추천'), findsOneWidget);
-    await t.scrollUntilVisible(find.text('아이폰 프로맥스 단독 · 서버 역할 기준'), 250, scrollable: tab3List);
-    expect(find.text('아이폰 프로맥스 단독 · 서버 역할 기준'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('아이폰 · 리모컨 역할 기준'), 250, scrollable: tab3List);
+    expect(find.text('아이폰 · 리모컨 역할 기준'), findsOneWidget);
+    expect(find.textContaining('온디바이스 Gemma'), findsNothing);
     await t.scrollUntilVisible(find.text('안드로이드 폰 · 남는 공기계 24시간 서버 기준'), 250, scrollable: tab3List);
     expect(find.text('안드로이드 폰 · 남는 공기계 24시간 서버 기준'), findsOneWidget);
 

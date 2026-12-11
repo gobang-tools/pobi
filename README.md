@@ -3,9 +3,9 @@
 **휴대폰에서 내 데스크톱의 전용 Chrome·무료/로컬 AI·MCP 도구를 안전하게 조작하고, 대표처럼 여러 일을 병렬·야간으로 위임하는 개인 비서**
 
 > **처음 시작하시나요?** → [**초보자 눈높이 사양 기준 · 무료 AI · MCP · 위임 가이드 (`GUIDE_KR.md`)**](GUIDE_KR.md) · [**모바일 앱 상세 안내 (`mobile/README.md`)**](mobile/README.md)
-> *(윈도우 `Gemma 4 E4B`, 아이폰 프로맥스 단독/서버 기준, 안드로이드 공기계 24시간 서버, 맥미니 8GB 세팅까지 육하원칙 + 원인/결과로 정리되어 있습니다.)*
+> *(윈도우 `Gemma 4 E4B`, 아이폰은 리모컨 · 맥/PC가 서버, 안드로이드 공기계 24시간 서버, 맥미니 8GB 세팅까지 육하원칙 + 원인/결과로 정리되어 있습니다.)*
 
-포비(Pobi)는 모바일(iOS/Android) 채팅과 내 개인 컴퓨터(macOS/Linux/Windows/안드로이드 공기계)의 로컬 서버를 연결해, 일상용 Chrome 프로필을 건드리지 않고 **격리된 전용 백그라운드 브라우저**와 **명시적 승인 게이트(Zero-Bypass)** 위에서 무료 AI 이어달리기(`Groq→Gemini→OpenRouter→Gemma 4 E4B`), CEO 병렬·야간 위임, MCP 도구, 캘린더·영수증 정산, 열차·버스·식당·쇼핑 작업을 돕는 오픈소스 개인 비서입니다.
+포비(Pobi)는 모바일(iOS/Android) 채팅과 내 개인 컴퓨터(macOS/Linux/Windows/안드로이드 공기계)의 로컬 서버를 연결해, 일상용 Chrome 프로필을 건드리지 않고 **격리된 전용 백그라운드 브라우저**와 **명시적 승인 게이트(Zero-Bypass)** 위에서 무료 AI 이어달리기(`Groq→Gemini→OpenRouter→Gemma 4 E4B`), CEO 병렬·야간 위임, MCP 도구, 캘린더·영수증 정산, 열차·버스·식당·쇼핑 작업을 돕는 오픈소스 개인 비서입니다. 휴대폰 앱은 리모컨이고, AI와 브라우저는 모두 내 컴퓨터(서버)에서 돕니다.
 
 ---
 
@@ -36,11 +36,13 @@
 * **작업 난이도(`fast` / `deep`) 라우팅**: 단순 단답·분류는 빠른 무료/로컬 모델로, 복합 추론·분석은 고성능 모델로 자동 분배하되 `zero_cost_lock` 설정을 엄격히 지킵니다.
 * **`0토큰` 내장 사양·MCP 안내**: 기기 사양 질문이나 MCP 연결 가이드는 외부 토큰 소모 없이 육하원칙 + 원인과 결과 카드로 즉시 응답합니다.
 
-### 3. 한국 실생활 24종 백그라운드 격리 Chrome & 실시간 DOM 드리프트 방어
+### 3. 격리 Chrome 웹 대행 — 되는 데까지 자동, 로그인은 내가 직접
 * *파일: `server/web_session.py`, `server/custom_sites.py`, `mobile/lib/web_session_page.dart`*
-* **24종 기본 프리셋 + 사용자 HTTPS 도메인(최대 24개)**: `catchtable`, `naver_booking`(식당·미용실·병원·네일·숙소 탐색 및 확정 직전 정지), `naver_shopping`(광고 제외 가격 비교·`target="_blank"` 2탭 왕복 `back_tab`·쿠팡 차순위 대안), `naver_search`, `kakao_map`, `kakao_booking`, `korail`, `srt`, `kobus`, `tmoney_bus`, `coupang`, `11st`, `gmarket`, `kurly`, `daisomall`, `oliveyoung`, `musinsa`, `ohouse`, `cgv`, `yes24_ticket`, `interpark_ticket`, `gov24`, `yeyak_seoul`, `tabling`을 지원합니다. 사용자 도메인은 사설/루프백 IP를 차단하는 DNS 글로벌 IP SSRF 가드와 `max_hops=1` 제어 위에서 동작합니다.
+* **사이트 목록을 약속하지 않습니다**: 내 컴퓨터의 격리 Chrome으로 검색·조회·비교처럼 로그인 없이 되는 단계까지 진행하고, 로그인·본인인증·CAPTCHA·결제 화면이 나오면 그 자리에서 멈춰 휴대폰으로 알립니다. 그 창(내 컴퓨터 화면 또는 원격 접속)에서 직접 로그인하면 이어서 진행합니다. 사이트 화면은 자주 바뀌므로 어디까지 자동으로 되는지는 사이트와 시점에 따라 다릅니다.
+* **내 사이트 추가**: 자주 쓰는 HTTPS 사이트를 직접 추가할 수 있습니다. 사설/루프백 IP를 차단하는 DNS 글로벌 IP SSRF 가드와 `max_hops=1` 제어 위에서 동작합니다.
 * **실시간 드리프트 방어 & 백그라운드 비침범**: 매 관찰 시 HMAC `snapshot_id`와 행(Row) 컨텍스트 해시를 발급해 클릭 시점 DOM이 바뀌면 `409`로 오클릭을 차단합니다. 테스트는 `--headless=new`로, 일반 기동은 macOS `open -g -n -a` 백그라운드로 실행해 내 작업을 방해하지 않습니다.
 * **원격 인계(`_buildHumanHandoffCard`) · `auto_loop` · `steer`**: 로그인·2FA·CAPTCHA·결제 화면에서 즉시 정지하고 창 앞으로 가져오기(`POST /v1/web-session/focus`), Tailscale 호스트 복사, `vnc://` 연결, `GET /v1/web-session/gate_status` 경량 폴링을 제공합니다. 탐색은 최대 4~6단계 `auto_loop`로 진행하며 중간 지시(`steer`)를 반영합니다.
+* **다른 브라우저 에이전트를 붙이고 싶다면 (직접 수정)**: 기본은 일상 Chrome과 분리된 포비 전용 격리 Chrome입니다. 다른 브라우저 자동화 도구나 AI 브라우저 에이전트를 쓰고 싶다면 `server/web_session.py`의 브라우저 연결 부분을 직접 고쳐 붙이세요. 공식 지원 범위가 아니므로, 바꾼 뒤에는 승인 게이트와 프로필 격리가 그대로 지켜지는지 직접 확인해야 합니다.
 
 ### 4. 내장 AI 기반 MCP 브릿지 & 읽기/쓰기 분리 게이트
 * *파일: `server/mcp_bridge.py`, `mobile/lib/ai_mcp_hub_page.dart`*
