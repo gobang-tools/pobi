@@ -1,0 +1,381 @@
+{
+  "korail": {
+    "schema": "pobi-site-recipe-v1",
+    "site_id": "korail",
+    "status": "distilled_live_2026-12-07_bot_gate_on_search",
+    "distilled_by": "gemini-4-neon",
+    "verified_at": "2026-12-07",
+    "requires_login": false,
+    "known_live_gate": "코레일 웹사이트는 자동화 브라우저의 '열차 조회' 시 CODE -8003(자동화 요청 차단)이 발생할 수 있어, 차단 감지 시 우회 없이 즉시 중단하고 사용자 직접 조회로 인계합니다.",
+    "entry_url": "https://www.korail.com/ticket/search/general",
+    "max_recipe_steps": 14,
+    "dismiss_modals": [
+      "창닫기",
+      "레이어닫기",
+      "1일간 그만보기",
+      "오늘 하루 보지 않기",
+      "닫기"
+    ],
+    "steps": [
+      {
+        "id": "pick_origin",
+        "kind": "picker_select",
+        "slot": "origin",
+        "skip_if_current_contains": [
+          "{origin}"
+        ],
+        "trigger_labels": [
+          "출발역 선택",
+          "출발역"
+        ],
+        "option_match": "{origin}"
+      },
+      {
+        "id": "pick_destination",
+        "kind": "picker_select",
+        "slot": "destination",
+        "skip_if_current_contains": [
+          "{destination}"
+        ],
+        "trigger_labels": [
+          "도착역 선택",
+          "도착역"
+        ],
+        "option_match": "{destination}"
+      },
+      {
+        "id": "pick_date_time",
+        "kind": "picker_or_local_ai",
+        "slot": [
+          "date",
+          "day",
+          "time"
+        ],
+        "skip_if_current_contains": [
+          "{date}",
+          "{time}"
+        ],
+        "trigger_labels": [
+          "출발일"
+        ],
+        "max_ai_steps": 6,
+        "confirm_labels": [
+          "적용"
+        ],
+        "hint": "날짜 선택 모달에서 {date}({day}일) 날짜 버튼을 누르고, 시간선택 영역에서 필요 시 'Next'로 이동해 {time} 시간 버튼을 누른 뒤 '적용'을 클릭하세요.",
+        "hint_time_only": "날짜는 바꾸지 말고 시간선택 영역에서 필요 시 'Next'로 이동해 {time} 시간 버튼을 누른 뒤 '적용'을 클릭하세요.",
+        "hint_date_only": "날짜 선택 모달에서 {date}({day}일) 날짜 버튼을 누른 뒤 '적용'을 클릭하세요. 시간은 바꾸지 마세요."
+      },
+      {
+        "id": "search_trains",
+        "kind": "click_button",
+        "labels": [
+          "열차 조회",
+          "조회하기"
+        ]
+      },
+      {
+        "id": "stop_pre_checkout",
+        "kind": "stop_at",
+        "predicate": "rail_pre_checkout"
+      }
+    ],
+    "drift_policy": {
+      "max_consecutive_misses": 2,
+      "on_drift": "stop_and_report"
+    },
+    "playbook_summary": "[코레일 예매 레시피 · 네온 채집] 공지 팝업('창닫기') → 출발/도착역 확인(이미 일치 시 스킵) → '출발일' 클릭 → 날짜·'Next'·시각·'적용' → '열차 조회' → 좌석·운임 화면(또는 -8003/로그인 게이트)에서 즉시 정지."
+  },
+  "naver_booking": {
+    "schema": "pobi-site-recipe-v1",
+    "site_id": "naver_booking",
+    "status": "distilled_live_2026-12-07",
+    "distilled_by": "gemini-4-neon",
+    "verified_at": "2026-12-07",
+    "requires_login": false,
+    "entry_url": "https://m.place.naver.com/",
+    "dismiss_modals": [
+      "오늘 그만 보기",
+      "오늘 하루 보지 않기"
+    ],
+    "steps": [
+      {
+        "id": "choose_venue",
+        "kind": "choose_candidate",
+        "slot": "venue",
+        "hint": "네이버 플레이스 지도/목록에서 {venue}에 가장 일치하는 매장을 선택하세요. 업체가 없으면 중단하세요."
+      },
+      {
+        "id": "open_slot_search",
+        "kind": "click_button",
+        "labels": [
+          "인원, 날짜, 시간으로 검색"
+        ]
+      },
+      {
+        "id": "pick_party",
+        "kind": "click_button",
+        "slot": "party",
+        "exact_only": true,
+        "labels": [
+          "{party}"
+        ]
+      },
+      {
+        "id": "pick_day",
+        "kind": "click_button",
+        "slot": "day",
+        "exact_only": true,
+        "labels": [
+          "{day}",
+          "{day} 오늘"
+        ]
+      },
+      {
+        "id": "pick_time",
+        "kind": "click_button",
+        "slot": "time",
+        "exact_only": true,
+        "labels": [
+          "{time}",
+          "{time_12h}"
+        ]
+      },
+      {
+        "id": "stop_slots_ready",
+        "kind": "stop_at",
+        "predicate": "naver_booking_slots_ready"
+      }
+    ],
+    "drift_policy": {
+      "max_consecutive_misses": 2,
+      "on_drift": "stop_and_report"
+    },
+    "playbook_summary": "[네이버 예약·플레이스 레시피 · 네온 채집] 정제된 매장명으로 검색 → 매장 선택 → '인원, 날짜, 시간으로 검색' 클릭 → 인원({party}) 선택 → 날짜·시간 슬롯 선택 → 예약 확정·로그인·결제 직전에서 정지."
+  },
+  "naver_shopping": {
+    "schema": "pobi-site-recipe-v1",
+    "site_id": "naver_shopping",
+    "status": "distilled_live_2026-12-07",
+    "distilled_by": "live-dom-probe-9338",
+    "verified_at": "2026-12-07",
+    "requires_login": true,
+    "known_live_gate": "비로그인 격리 Chrome 프로필에서는 msearch.shopping.naver.com 진입 즉시 nid.naver.com 로그인 벽(gate=login)에서 멈춥니다. 사용자 1회 로그인 후 이어서 실행합니다.",
+    "entry_url": "https://msearch.shopping.naver.com/",
+    "dismiss_modals": [
+      "안내 닫기",
+      "닫기",
+      "오늘 하루 보지 않기"
+    ],
+    "steps": [
+      {
+        "id": "stop_shopping_offers",
+        "kind": "stop_at",
+        "predicate": "naver_shopping_offers"
+      },
+      {
+        "id": "select_offer_or_hop",
+        "kind": "ai_handoff",
+        "hint": "광고 제외 최저가 후보를 선택하거나 쇼핑몰로 이동해 옵션·장바구니 단계까지 확인하고 결제·주문 직전에 멈추세요."
+      }
+    ],
+    "drift_policy": {
+      "max_consecutive_misses": 2,
+      "on_drift": "stop_and_report"
+    },
+    "playbook_summary": "[네이버 쇼핑 레시피 · 실사이트 채집] 비로그인 시 1회 수동 로그인 안내 → 안내 팝업('안내 닫기') 정리 → 광고 카드 제외·브랜드 일치 기준 배송비포함 최저가 후보 요약 후 구매·결제 직전에서 정지."
+  },
+  "kobus": {
+    "schema": "pobi-site-recipe-v1",
+    "site_id": "kobus",
+    "status": "distilled_live_2026-12-07",
+    "distilled_by": "gemini-4-neon",
+    "verified_at": "2026-12-07",
+    "requires_login": false,
+    "entry_url": "https://www.kobus.co.kr/main.do",
+    "max_dismiss_modals": 5,
+    "max_recipe_steps": 18,
+    "dismiss_modals": [
+      "닫기",
+      "창닫기",
+      "오늘 하루 보지 않기"
+    ],
+    "steps": [
+      {
+        "id": "pick_origin",
+        "kind": "picker_select",
+        "slot": "origin",
+        "skip_if_current_contains": [
+          "{origin}"
+        ],
+        "trigger_labels": [
+          "출발지 선택",
+          "출발지"
+        ],
+        "option_match": "{origin}",
+        "option_exact": true,
+        "confirm_labels": [
+          "선택완료"
+        ]
+      },
+      {
+        "id": "pick_destination",
+        "kind": "picker_select",
+        "slot": "destination",
+        "skip_if_current_contains": [
+          "{destination}"
+        ],
+        "trigger_labels": [
+          "도착지 선택",
+          "도착지"
+        ],
+        "option_match": "{destination}",
+        "option_exact": true,
+        "confirm_labels": [
+          "선택완료"
+        ]
+      },
+      {
+        "id": "pick_day",
+        "kind": "picker_select",
+        "slot": "day",
+        "trigger_labels": [
+          "가는날 선택 달력"
+        ],
+        "option_match": "{day}",
+        "option_exact": true
+      },
+      {
+        "id": "search_buses",
+        "kind": "click_button",
+        "exact_only": true,
+        "labels": [
+          "조회하기"
+        ]
+      },
+      {
+        "id": "accept_fee_notice",
+        "kind": "click_button",
+        "optional": true,
+        "exact_only": true,
+        "labels": [
+          "동의"
+        ]
+      },
+      {
+        "id": "jump_hour",
+        "kind": "click_button",
+        "slot": "hour_odd",
+        "optional": true,
+        "exact_only": true,
+        "labels": [
+          "{hour_odd}"
+        ]
+      },
+      {
+        "id": "stop_schedule_ready",
+        "kind": "stop_at",
+        "predicate": "kobus_schedule_ready"
+      }
+    ],
+    "drift_policy": {
+      "max_consecutive_misses": 2,
+      "on_drift": "stop_and_report"
+    },
+    "playbook_summary": "[고속버스 티머니(KOBUS) 레시피 · 네온 채집] 공지 팝업('닫기') 모두 닫기 → 출발지 선택({origin}→선택완료) → 도착지 선택({destination}→선택완료) → 가는날 선택 달력({day}) → 조회하기 → 취소수수료 안내 '동의' → 희망 시간대({hour_odd}시) 점프 → 배차조회(출발 시각·등급·요금·잔여석) 화면에서 좌석 선택·결제 직전 정지."
+  },
+  "tmoney_bus": {
+    "schema": "pobi-site-recipe-v1",
+    "site_id": "tmoney_bus",
+    "status": "distilled_live_2026-12-07",
+    "distilled_by": "live-dom-probe-9338",
+    "verified_at": "2026-12-07",
+    "requires_login": false,
+    "entry_url": "https://txbus.t-money.co.kr/",
+    "max_dismiss_modals": 3,
+    "max_recipe_steps": 16,
+    "dismiss_modals": [
+      "창닫기",
+      "오늘 하루 보지 않기",
+      "닫기"
+    ],
+    "steps": [
+      {
+        "id": "pick_origin",
+        "kind": "picker_select",
+        "slot": "origin",
+        "skip_if_current_contains": [
+          "{origin}"
+        ],
+        "trigger_labels": [
+          "출발지 선택",
+          "출발지"
+        ],
+        "option_match": "{origin}",
+        "search_input_label": "터미널명",
+        "search_button_label": "터미널 조회"
+      },
+      {
+        "id": "pick_destination",
+        "kind": "picker_select",
+        "slot": "destination",
+        "skip_if_current_contains": [
+          "{destination}"
+        ],
+        "trigger_labels": [
+          "도착지 선택",
+          "도착지"
+        ],
+        "option_match": "{destination}",
+        "search_input_label": "터미널명",
+        "search_button_label": "터미널 조회"
+      },
+      {
+        "id": "pick_day",
+        "kind": "picker_select",
+        "slot": "day",
+        "trigger_labels": [
+          "가는일 선택"
+        ],
+        "option_match": "{day}",
+        "option_exact": true
+      },
+      {
+        "id": "pick_hour",
+        "kind": "picker_select",
+        "slot": "hour_00",
+        "optional": true,
+        "trigger_regex": "^\\d{2}:00$",
+        "option_match": "{hour_00}",
+        "option_exact": true
+      },
+      {
+        "id": "search_buses",
+        "kind": "click_button",
+        "exact_only": true,
+        "labels": [
+          "조회"
+        ]
+      },
+      {
+        "id": "accept_fee_notice",
+        "kind": "click_button",
+        "optional": true,
+        "exact_only": true,
+        "labels": [
+          "동의"
+        ]
+      },
+      {
+        "id": "stop_schedule_ready",
+        "kind": "stop_at",
+        "predicate": "tmoney_bus_schedule_ready"
+      }
+    ],
+    "drift_policy": {
+      "max_consecutive_misses": 2,
+      "on_drift": "stop_and_report"
+    },
+    "playbook_summary": "[시외버스 티머니 레시피 · 실사이트 채집] 출발지 선택({origin}) → 도착지 선택({destination}) → 가는일 선택({day}) → 가는시간({hour_00}) → 조회 → 주의사항·취소수수료 '동의' → 배차 조회(출발 시각·등급·요금·잔여좌석) 화면에서 좌석 선택·결제 직전 정지."
+  }
+}

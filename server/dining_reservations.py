@@ -474,14 +474,24 @@ class DiningReservations:
 
     def active_summary(self, device=None):
         """Read-only summary of pending/confirmed dining reservations without hitting provider APIs."""
+        now = self.clock()
+        cutoff = now - 3600
         with self._db() as db:
             if device:
                 self._expire(db, device)
                 rows = db.execute(
-                    "SELECT state FROM reservations WHERE device=?", (device,)
+                    "SELECT state FROM reservations WHERE device=? AND (arrival IS NULL OR arrival >= ?)",
+                    (device, cutoff),
                 ).fetchall()
             else:
-                rows = db.execute("SELECT state FROM reservations").fetchall()
+                db.execute(
+                    "UPDATE reservations SET state='expired' WHERE state IN ('available','prepared') AND (valid_until<=? OR arrival<=?)",
+                    (now, now),
+                )
+                rows = db.execute(
+                    "SELECT state FROM reservations WHERE arrival IS NULL OR arrival >= ?",
+                    (cutoff,),
+                ).fetchall()
         counts = {"confirmed": 0, "booking_pending": 0, "inquiry_pending": 0}
         for r in rows:
             st = r["state"]
@@ -491,15 +501,28 @@ class DiningReservations:
 
     def upcoming_slots(self, device=None):
         """Return active dining reservation slots with KST timestamps for conflict checking."""
+        now = self.clock()
+        cutoff = now - 3600
         with self._db() as db:
-            query = (
-                "SELECT id, name, address, date, time, state FROM reservations "
-                "WHERE state IN ('confirmed', 'booking_pending', 'inquiry_pending', 'prepared', 'available')"
-            )
-            params = ()
             if device:
-                query += " AND device=?"
-                params = (device,)
+                self._expire(db, device)
+                query = (
+                    "SELECT id, name, address, date, time, state FROM reservations "
+                    "WHERE device=? AND state IN ('confirmed', 'booking_pending', 'inquiry_pending', 'prepared', 'available') "
+                    "AND (arrival IS NULL OR arrival >= ?)"
+                )
+                params = (device, cutoff)
+            else:
+                db.execute(
+                    "UPDATE reservations SET state='expired' WHERE state IN ('available','prepared') AND (valid_until<=? OR arrival<=?)",
+                    (now, now),
+                )
+                query = (
+                    "SELECT id, name, address, date, time, state FROM reservations "
+                    "WHERE state IN ('confirmed', 'booking_pending', 'inquiry_pending', 'prepared', 'available') "
+                    "AND (arrival IS NULL OR arrival >= ?)"
+                )
+                params = (cutoff,)
             rows = db.execute(query, params).fetchall()
         slots = []
         for r in rows:

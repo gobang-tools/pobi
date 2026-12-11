@@ -287,6 +287,113 @@ class TailscaleTlsTests(unittest.TestCase):
                 stats = tt._direct_tls_context().cert_store_stats()
             self.assertGreater(stats['x509_ca'], 1)
 
+    def test_resolve_default_plist_falls_back_to_pobi_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            preferred = root / 'dev.pobi.mobile.service.plist'
+            fallback = root / 'dev.pobi.service.plist'
+            self.assertEqual(tt.resolve_default_plist(preferred, fallback), preferred)
+            fallback.write_text('<plist/>')
+            self.assertEqual(tt.resolve_default_plist(preferred, fallback), fallback)
+            preferred.write_text('<plist/>')
+            self.assertEqual(tt.resolve_default_plist(preferred, fallback), preferred)
+
+    def test_inspect_cert_expiry_and_pair_bundle_and_renew_and_doctor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / 'PobiMobile'
+            data_dir.mkdir(mode=0o700)
+            plist_path = root / 'dev.pobi.service.plist'
+            cli_path = root / 'tailscale'
+            cli_path.write_text('#!/bin/sh\n')
+            cli_path.chmod(0o755)
+
+            cert = root / 'cert.pem'
+            key = root / 'key.pem'
+            _write_self_signed(cert, key, cn='mac-studio.tail12345.ts.net')
+            now = datetime.now(timezone.utc)
+            fresh = tt.inspect_cert_expiry(cert, now=now, warn_days=14)
+            self.assertTrue(fresh['exists'])
+            self.assertFalse(fresh['expired'])
+            self.assertFalse(fresh['expiring_soon'])
+            self.assertGreaterEqual(fresh['days_remaining'], 29)
+
+            soon = tt.inspect_cert_expiry(cert, now=now + timedelta(days=20), warn_days=14)
+            self.assertTrue(soon['expiring_soon'])
+            self.assertFalse(soon['expired'])
+
+            expired = tt.inspect_cert_expiry(cert, now=now + timedelta(days=35), warn_days=14)
+            self.assertTrue(expired['expired'])
+
+            base_args = [
+                '/venv/bin/python',
+                '/release/service.py',
+                '--data', str(data_dir),
+                'serve',
+                '--port', '18874',
+            ]
+            with plist_path.open('wb') as handle:
+                plistlib.dump({'Label': 'dev.pobi.service', 'ProgramArguments': base_args}, handle)
+
+            def fake_runner(cmd, **kwargs):
+                if cmd[1:3] == ['status', '--json']:
+                    payload = {
+                        'BackendState': 'Running',
+                        'TailscaleIPs': ['100.77.66.55'],
+                        'Self': {'DNSName': 'mac-studio.tail12345.ts.net.'},
+                        'CertDomains': ['mac-studio.tail12345.ts.net'],
+                    }
+                    return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr='')
+                if cmd[1] == 'cert':
+                    cert_out = Path(cmd[cmd.index('--cert-file') + 1])
+                    key_out = Path(cmd[cmd.index('--key-file') + 1])
+                    _write_self_signed(cert_out, key_out)
+                    return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+                if cmd[:2] == ['launchctl', 'print']:
+                    return subprocess.CompletedProcess(cmd, 113, stdout='', stderr='not loaded')
+                if cmd[:2] == ['launchctl', 'bootout'] or cmd[:2] == ['launchctl', 'bootstrap']:
+                    return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+                if cmd[-1] == 'pair-code':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='abcDEF1234567890ghijKL\n', stderr='')
+                raise AssertionError(f'Unexpected command: {cmd}')
+
+            def fake_health(local_port, fqdn=None, tls_port=None, timeout=10.0):
+                return {'local': {'service': 'pobi-mobile'}, 'https': {'service': 'pobi-mobile'}}
+
+            original_find = tt.find_tailscale_cli
+            tt.find_tailscale_cli = lambda which=None, candidates=(): cli_path
+            try:
+                enabled = tt.enable_tls(
+                    plist_path=plist_path,
+                    data_dir=data_dir,
+                    tls_port=18875,
+                    issue_pair_code=True,
+                    runner=fake_runner,
+                    health_fn=fake_health,
+                )
+                self.assertEqual(
+                    enabled['pair_bundle'],
+                    'https://mac-studio.tail12345.ts.net:18875|abcDEF1234567890ghijKL|내 휴대폰',
+                )
+                renewed = tt.renew_tls(
+                    plist_path=plist_path,
+                    data_dir=data_dir,
+                    runner=fake_runner,
+                    health_fn=fake_health,
+                )
+                self.assertGreaterEqual(renewed['cert_expiry']['days_remaining'], 29)
+                doc_ok = tt.run_doctor(plist_path=plist_path, runner=fake_runner, health_fn=fake_health)
+                self.assertTrue(doc_ok['healthy'])
+                doc_fail = tt.run_doctor(
+                    plist_path=plist_path,
+                    runner=fake_runner,
+                    health_fn=lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('offline')),
+                )
+                self.assertFalse(doc_fail['healthy'])
+                self.assertIn('offline', doc_fail['health_error'])
+            finally:
+                tt.find_tailscale_cli = original_find
+
 
 if __name__ == '__main__':
     unittest.main()

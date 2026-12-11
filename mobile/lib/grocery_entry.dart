@@ -4,6 +4,7 @@ import 'desk.dart';
 import 'grocery_page.dart';
 import 'grocery_repeat.dart';
 export 'grocery_repeat.dart' show GroceryRepeatRequest;
+export 'grocery_said_items.dart' show groceryItemsLabel, groceryItemsSaid;
 
 const groceryTitle = '우리 집 장보기';
 
@@ -11,6 +12,9 @@ Future<void> openGrocery(
   BuildContext context,
   Desk desk, {
   GroceryRepeatRequest? repeat,
+  List<Json> saidItems = const [],
+  String? initialBasketId,
+  ValueChanged<String>? onBasketCreated,
 }) async {
   if (!desk.paired) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -20,7 +24,13 @@ Future<void> openGrocery(
   }
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) => GroceryPage(desk: desk, repeat: repeat),
+      builder: (_) => GroceryPage(
+        desk: desk,
+        repeat: repeat,
+        saidItems: saidItems,
+        initialBasketId: initialBasketId,
+        onBasketCreated: onBasketCreated,
+      ),
     ),
   );
 }

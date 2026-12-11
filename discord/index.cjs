@@ -135,6 +135,10 @@ function createSurface({ownerId,accountId='default',dmChannelId,key,request,pane
         if (!op || op.op==='help') return {text:HELP};
         try {
           ctx.assertOwnerCurrent?.();
+        } catch {
+          return {text:'소유자 개인 DM에서 열어 주세요.'};
+        }
+        try {
           if (op.op==='create') {
             await panel(ctx,op,issue(op));
             return {suppressReply:true};

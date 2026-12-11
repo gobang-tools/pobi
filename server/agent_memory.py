@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 
 from free_chat import contains_sensitive_text
+from harness_constitution import ALLOWED_WORK_STYLES
 from ledger import LedgerError
 
 KST = timezone(timedelta(hours=9))
@@ -42,9 +44,12 @@ DEFAULT_PREFS = {
     'rail_origin': '서울',
     'assistant_tone': 'polite',
     'assistant_name': '포비',
+    'work_style': 'ceo_delegate',
     'session_ttl_days': 14,
     'briefing_enabled': True,
     'briefing_hour_kst': 8,
+    'preferred_pay': 'naver_pay',
+    'notify_channel': 'kakao',
 }
 
 _COMMERCE_PRESERVE_HINT = (
@@ -71,6 +76,10 @@ SITE_PLAYBOOKS = {
         '[네이버 예약·플레이스 탐색 요령] '
         '매장(식당·미용실·병원·네일·숙소) 선택 후 예약 탭에서 날짜·시간·시술/옵션·인원 선택까지만 진행하고, '
         '최종 예약 확정하기 또는 네이버페이 결제 버튼 앞에서 반드시 멈춰 승인을 받으세요.'
+    ),
+    'kakao_booking': (
+        '[카카오 예약하기 탐색 요령] '
+        '매장·일정·인원/옵션을 고른 뒤 카카오 로그인, 카카오페이 결제, 최종 예약 확정 버튼 앞에서 반드시 멈추세요.'
     ),
     'naver_shopping': (
         '[네이버 쇼핑 가격비교 탐색 요령] '
@@ -134,6 +143,8 @@ _TIME_RE = re.compile(r'^(?:[01]\d|2[0-3]):[0-5]\d$')
 _ALLOWED_BUS_SITES = frozenset({'kobus', 'tmoney_bus'})
 _ALLOWED_TONES = frozenset({'polite', 'friendly'})
 _ALLOWED_TTL_DAYS = frozenset({7, 14, 30})
+_ALLOWED_PAY_METHODS = frozenset({'naver_pay', 'kakao_pay', 'toss_pay', 'card_direct'})
+_ALLOWED_NOTIFY_CHANNELS = frozenset({'kakao', 'local', 'discord'})
 
 
 def get_site_playbook(site_id: str | None) -> str:
@@ -143,7 +154,15 @@ def get_site_playbook(site_id: str | None) -> str:
     cleaned = site_id.strip()
     if cleaned.startswith('custom_'):
         return f'[사용자 추가 사이트 탐색 요령] {_COMMERCE_PRESERVE_HINT}'
-    return SITE_PLAYBOOKS.get(cleaned, '')
+    try:
+        from site_recipes import format_recipe_playbook_hint
+        recipe_hint = format_recipe_playbook_hint(cleaned)
+    except Exception:
+        recipe_hint = ''
+    base_hint = SITE_PLAYBOOKS.get(cleaned, '')
+    if recipe_hint and base_hint:
+        return f'{recipe_hint} {base_hint}'
+    return recipe_hint or base_hint
 
 
 def compute_next_weekday_date(weekday_label: str = '금요일', target_time: str = '18:00', *, now: datetime | None = None) -> str:
@@ -176,12 +195,19 @@ def _atomic_write_json_0600(path: Path, payload) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f'.{path.name}.tmp.{os.getpid()}.{threading.get_ident()}')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class AgentMemory:
@@ -191,7 +217,11 @@ class AgentMemory:
         self.root = Path(root)
         self.prefs_path = self.root / 'user_prefs.json'
         self.session_path = self.root / 'session_memory.json'
+        self.archive_db_path = self.root / 'memory_archive.sqlite'
+        self.audit_path = self.root / 'memory_audit.jsonl'
+        self.dream_state_path = self.root / 'dream_state.json'
         self._lock = threading.Lock()
+        self._fts5_available: bool | None = None
 
     def _load_prefs_locked(self) -> dict:
         if not self.prefs_path.is_file():
@@ -205,11 +235,15 @@ class AgentMemory:
         if not isinstance(raw, dict):
             raw = {}
         prefs = deepcopy(DEFAULT_PREFS)
-        if isinstance(raw.get('favorite_bus'), dict):
-            prefs['favorite_bus'].update({
-                k: v for k, v in raw['favorite_bus'].items()
-                if k in DEFAULT_FAVORITE_BUS
-            })
+        raw_bus = raw.get('favorite_bus')
+        if isinstance(raw_bus, dict):
+            for k in ('origin', 'destination', 'weekday', 'time', 'site'):
+                v = raw_bus.get(k)
+                if isinstance(v, str) and v.strip() and not contains_sensitive_text(v):
+                    prefs['favorite_bus'][k] = v.strip()
+            p_val = raw_bus.get('party')
+            if type(p_val) is int and 1 <= p_val <= 10:
+                prefs['favorite_bus']['party'] = p_val
         if type(raw.get('dining_party')) is int and 1 <= raw['dining_party'] <= 20:
             prefs['dining_party'] = raw['dining_party']
         if isinstance(raw.get('preferred_areas'), list):
@@ -218,22 +252,27 @@ class AgentMemory:
                 for a in raw['preferred_areas']
                 if isinstance(a, str) and a.strip() and not contains_sensitive_text(a)
             ][:8]
-            if areas:
-                prefs['preferred_areas'] = areas
+            prefs['preferred_areas'] = areas
         if isinstance(raw.get('rail_origin'), str) and raw['rail_origin'].strip():
             if not contains_sensitive_text(raw['rail_origin']):
                 prefs['rail_origin'] = raw['rail_origin'].strip()[:24]
-        if raw.get('assistant_tone') in _ALLOWED_TONES:
+        if isinstance(raw.get('assistant_tone'), str) and raw['assistant_tone'] in _ALLOWED_TONES:
             prefs['assistant_tone'] = raw['assistant_tone']
         if isinstance(raw.get('assistant_name'), str) and raw['assistant_name'].strip():
             if not contains_sensitive_text(raw['assistant_name']):
                 prefs['assistant_name'] = raw['assistant_name'].strip()[:16]
+        if isinstance(raw.get('work_style'), str) and raw['work_style'] in ALLOWED_WORK_STYLES:
+            prefs['work_style'] = raw['work_style']
         if type(raw.get('session_ttl_days')) is int and raw['session_ttl_days'] in _ALLOWED_TTL_DAYS:
             prefs['session_ttl_days'] = raw['session_ttl_days']
         if type(raw.get('briefing_enabled')) is bool:
             prefs['briefing_enabled'] = raw['briefing_enabled']
         if type(raw.get('briefing_hour_kst')) is int and 0 <= raw['briefing_hour_kst'] <= 23:
             prefs['briefing_hour_kst'] = raw['briefing_hour_kst']
+        if isinstance(raw.get('preferred_pay'), str) and raw['preferred_pay'] in _ALLOWED_PAY_METHODS:
+            prefs['preferred_pay'] = raw['preferred_pay']
+        if isinstance(raw.get('notify_channel'), str) and raw['notify_channel'] in _ALLOWED_NOTIFY_CHANNELS:
+            prefs['notify_channel'] = raw['notify_channel']
         return prefs
 
     def get_prefs(self) -> dict:
@@ -303,6 +342,12 @@ class AgentMemory:
             if 'assistant_name' in patch:
                 prefs['assistant_name'] = _clean_safe_str(patch['assistant_name'], max_len=16, field='비서 이름')
 
+            if 'work_style' in patch:
+                ws = _clean_safe_str(patch['work_style'], max_len=24, field='작업 호흡')
+                if ws not in ALLOWED_WORK_STYLES:
+                    raise LedgerError(400, '작업 호흡은 ceo_delegate, warm_partner, concise_exec 중 하나여야 해요.')
+                prefs['work_style'] = ws
+
             if 'session_ttl_days' in patch:
                 ttl = patch['session_ttl_days']
                 if type(ttl) is not int or ttl not in _ALLOWED_TTL_DAYS:
@@ -319,6 +364,18 @@ class AgentMemory:
                 if type(hour) is not int or not (0 <= hour <= 23):
                     raise LedgerError(400, '아침 브리핑 시각은 0~23시 사이여야 해요.')
                 prefs['briefing_hour_kst'] = hour
+
+            if 'preferred_pay' in patch:
+                pay = _clean_safe_str(patch['preferred_pay'], max_len=24, field='선호 결제 수단')
+                if pay not in _ALLOWED_PAY_METHODS:
+                    raise LedgerError(400, '선호 결제 수단은 naver_pay, kakao_pay, toss_pay, card_direct 중 하나여야 해요.')
+                prefs['preferred_pay'] = pay
+
+            if 'notify_channel' in patch:
+                ch = _clean_safe_str(patch['notify_channel'], max_len=16, field='알림 채널')
+                if ch not in _ALLOWED_NOTIFY_CHANNELS:
+                    raise LedgerError(400, '알림 채널은 kakao, local, discord 중 하나여야 해요.')
+                prefs['notify_channel'] = ch
 
             _atomic_write_json_0600(self.prefs_path, prefs)
             return prefs
@@ -400,6 +457,7 @@ class AgentMemory:
             rows.append(entry)
             rows = rows[-MAX_SESSION_FACTS:]
             _atomic_write_json_0600(self.session_path, rows)
+            self._archive_fact_locked(fact=fact, tool=tool[:32], ts=ref_now)
         return entry
 
     def recent_facts(self, limit: int = 5, *, now: datetime | None = None) -> list[str]:
@@ -408,3 +466,140 @@ class AgentMemory:
             rows = self._load_facts_locked(now=ref_now)
         capped = max(1, min(int(limit), MAX_SESSION_FACTS))
         return [r['fact'] for r in reversed(rows[-capped:])]
+
+    def _open_archive_locked(self) -> sqlite3.Connection:
+        self.archive_db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.archive_db_path), timeout=5.0)
+        try:
+            os.chmod(self.archive_db_path, 0o600)
+        except OSError:
+            pass
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS memory_entries ('
+            'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'fact TEXT NOT NULL, '
+            'tool TEXT NOT NULL DEFAULT "", '
+            'ts TEXT NOT NULL)'
+        )
+        if self._fts5_available is None:
+            try:
+                conn.execute('CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(fact, tool, content="memory_entries", content_rowid="id")')
+                self._fts5_available = True
+            except sqlite3.OperationalError:
+                self._fts5_available = False
+        return conn
+
+    def _archive_fact_locked(self, *, fact: str, tool: str, ts: datetime) -> None:
+        if not fact or contains_sensitive_text(fact):
+            return
+        try:
+            with self._open_archive_locked() as conn:
+                conn.execute('DELETE FROM memory_entries WHERE fact = ?', (fact,))
+                cur = conn.execute('INSERT INTO memory_entries (fact, tool, ts) VALUES (?, ?, ?)', (fact, tool, ts.isoformat()))
+                if self._fts5_available:
+                    conn.execute('INSERT INTO memory_fts(rowid, fact, tool) VALUES (?, ?, ?)', (cur.lastrowid, fact, tool))
+        except sqlite3.Error:
+            pass
+
+    def search_archive(self, query: str, *, limit: int = 10) -> list[dict]:
+        """Search sanitized episodic history via SQLite FTS5 with automatic LIKE fallback."""
+        clean_q = ' '.join(str(query or '').split()).strip()[:80]
+        if not clean_q or contains_sensitive_text(clean_q):
+            return []
+        capped = max(1, min(int(limit), 30))
+        with self._lock:
+            try:
+                with self._open_archive_locked() as conn:
+                    rows = []
+                    if self._fts5_available:
+                        tokens = [f'"{tok}"' for tok in re.findall(r'[A-Za-z0-9가-힣]+', clean_q)[:5]]
+                        if tokens:
+                            try:
+                                rows = conn.execute(
+                                    'SELECT m.fact, m.tool, m.ts FROM memory_fts f '
+                                    'JOIN memory_entries m ON m.id = f.rowid '
+                                    'WHERE memory_fts MATCH ? ORDER BY m.id DESC LIMIT ?',
+                                    (' AND '.join(tokens), capped),
+                                ).fetchall()
+                            except sqlite3.OperationalError:
+                                rows = []
+                    if not rows:
+                        rows = conn.execute(
+                            'SELECT fact, tool, ts FROM memory_entries WHERE fact LIKE ? ORDER BY id DESC LIMIT ?',
+                            (f'%{clean_q}%', capped),
+                        ).fetchall()
+                    return [{'fact': r[0], 'tool': r[1], 'ts': r[2]} for r in rows if not contains_sensitive_text(r[0])]
+            except sqlite3.Error:
+                return []
+
+    def dream_consolidate(self, *, now: datetime | None = None, max_entries: int = 150) -> dict:
+        """Nightly lightweight consolidation: prune expired archive (>90d), deduplicate, enforce cap, log audit."""
+        ref_now = now.astimezone(KST) if now is not None else datetime.now(KST)
+        cutoff = (ref_now - timedelta(days=90)).isoformat()
+        cap = max(10, min(int(max_entries), 300))
+        pruned_expired = 0
+        pruned_cap = 0
+        kept_count = 0
+
+        with self._lock:
+            # 1) Prune expired facts in session_memory.json too.
+            session_rows = self._load_facts_locked(now=ref_now)
+            _atomic_write_json_0600(self.session_path, session_rows)
+
+            # 2) Consolidate SQLite archive.
+            try:
+                with self._open_archive_locked() as conn:
+                    cur_exp = conn.execute('DELETE FROM memory_entries WHERE ts < ?', (cutoff,))
+                    pruned_expired = cur_exp.rowcount or 0
+                    all_rows = conn.execute('SELECT id, fact, tool, ts FROM memory_entries ORDER BY id DESC').fetchall()
+                    seen: set[str] = set()
+                    keep_ids: list[int] = []
+                    for row_id, fact, _tool, _ts in all_rows:
+                        if fact in seen or contains_sensitive_text(fact):
+                            continue
+                        seen.add(fact)
+                        if len(keep_ids) < cap:
+                            keep_ids.append(row_id)
+                    if all_rows:
+                        placeholders = ','.join('?' for _ in keep_ids) if keep_ids else ''
+                        if keep_ids:
+                            cur_cap = conn.execute(f'DELETE FROM memory_entries WHERE id NOT IN ({placeholders})', keep_ids)
+                        else:
+                            cur_cap = conn.execute('DELETE FROM memory_entries')
+                        pruned_cap = cur_cap.rowcount or 0
+                    kept_count = len(keep_ids)
+                    if self._fts5_available:
+                        conn.execute('INSERT INTO memory_fts(memory_fts) VALUES ("rebuild")')
+            except sqlite3.Error:
+                pass
+
+            report = {
+                'ts': ref_now.isoformat(),
+                'date': ref_now.date().isoformat(),
+                'pruned_expired': pruned_expired,
+                'pruned_cap_or_dup': pruned_cap,
+                'kept_entries': kept_count,
+                'session_facts': len(session_rows),
+            }
+            _atomic_write_json_0600(self.dream_state_path, report)
+            try:
+                self.audit_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with self.audit_path.open('a', encoding='utf-8') as h:
+                    h.write(json.dumps(report, ensure_ascii=False) + '\n')
+                os.chmod(self.audit_path, 0o600)
+            except OSError:
+                pass
+            return report
+
+    def maybe_dream_daily(self, *, now: datetime | None = None) -> dict | None:
+        ref_now = now.astimezone(KST) if now is not None else datetime.now(KST)
+        today_str = ref_now.date().isoformat()
+        with self._lock:
+            if self.dream_state_path.is_file():
+                try:
+                    raw = json.loads(self.dream_state_path.read_text(encoding='utf-8'))
+                    if isinstance(raw, dict) and raw.get('date') == today_str:
+                        return None
+                except (OSError, ValueError):
+                    pass
+        return self.dream_consolidate(now=ref_now)

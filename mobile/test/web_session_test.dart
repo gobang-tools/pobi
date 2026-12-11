@@ -37,6 +37,7 @@ class _WebSessionApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path.startsWith('/v1/web-session/')) {
       ops.add((path, body));

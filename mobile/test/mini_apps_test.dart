@@ -101,6 +101,7 @@ class _MiniAppsApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     calls.add((method, path, body));
     if (path == '/v1/mini-apps') {
@@ -311,6 +312,272 @@ void main() {
       await t.tap(find.byTooltip('메시지 보내기'));
       await t.pumpAndSettle();
       expect(find.textContaining('미니앱'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'PStack P4/P5: isolated multi-block split/tracker state, live items render, and autoGenerate launch',
+    (t) async {
+      final store = Memory();
+      final multiApp = <String, dynamic>{
+        'id': 'app_multi_1',
+        'title': '제주 여행 올인원 보드',
+        'description': '숙소·식비 분리 정산과 물·산책 스탬프',
+        'category': 'travel',
+        'theme': 'peach',
+        'icon_emoji': '🏝️',
+        'generated_by': 'gemini',
+        'pinned': false,
+        'blocks': [
+          {
+            'id': 'split_stay',
+            'type': 'split_calc',
+            'title': '숙소 N빵',
+            'total_krw': 80000,
+            'people': 2,
+            'labels': ['민수', '지우'],
+          },
+          {
+            'id': 'split_food',
+            'type': 'split_calc',
+            'title': '식비 N빵',
+            'total_krw': 40000,
+            'people': 2,
+          },
+          {
+            'id': 'log_water',
+            'type': 'tracker_log',
+            'title': '물 마시기',
+            'unit': '잔',
+            'target': 5,
+          },
+          {
+            'id': 'log_walk',
+            'type': 'tracker_log',
+            'title': '산책 체크',
+            'unit': '회',
+            'target': 3,
+          },
+          {
+            'id': 'live_sched',
+            'type': 'live_source_bind',
+            'title': '예약 일정 연동',
+            'source': 'reservation_ledger',
+            'live_data': {
+              'summary': '다가오는 일정 1건',
+              'items': [
+                {'title': '준오헤어 강남점', 'start_at': '2026-12-06T14:00:00+09:00', 'kind': 'naver_booking'},
+              ],
+            },
+          },
+        ],
+        'state': <String, dynamic>{},
+      };
+      final api = _MiniAppsApi(store, initialApps: [multiApp]);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      final font = await screenFont(t);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(font: font),
+          home: MiniAppRunnerPage(desk: desk, initialApp: multiApp),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // Tapping +1만원 on first split_calc must NOT mutate second split_calc!
+      expect(find.text('총 80,000원 ÷ 2명 → 1인당 40,000원'), findsOneWidget);
+      expect(find.text('총 40,000원 ÷ 2명 → 1인당 20,000원'), findsOneWidget);
+      await t.tap(find.text('+1만원').first);
+      await t.pumpAndSettle();
+      expect(find.text('총 90,000원 ÷ 2명 → 1인당 45,000원'), findsOneWidget);
+      expect(find.text('총 40,000원 ÷ 2명 → 1인당 20,000원'), findsOneWidget);
+
+      // Tapping 기록 추가 on first tracker must increment only first tracker (1/5), leaving second at 0/3
+      await t.scrollUntilVisible(find.text('0/3 회'), 200);
+      await t.tap(find.text('기록 추가').first);
+      await t.pumpAndSettle();
+      expect(find.text('1/5 잔'), findsOneWidget);
+      expect(find.text('0/3 회'), findsOneWidget);
+
+      // Live bind renders individual upcoming items
+      await t.scrollUntilVisible(find.textContaining('준오헤어 강남점'), 200);
+      expect(find.textContaining('준오헤어 강남점'), findsOneWidget);
+
+      // P5: autoGenerate: true triggers generate automatically from initialPrompt
+      final apiAuto = _MiniAppsApi(store);
+      final deskAuto = Desk(apiAuto, store);
+      expect(await deskAuto.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(font: font),
+          home: MiniAppsVaultPage(
+            desk: deskAuto,
+            initialPrompt: '제주도 2박3일 여행 체크리스트',
+            autoGenerate: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(apiAuto.calls.any((c) => c.$2 == '/v1/mini-apps/generate'), isTrue);
+      expect(find.text('제주도 2박3일 여행 체크리스트'), findsOneWidget);
+      await t.scrollUntilVisible(find.byKey(const ValueKey('miniapp-export-btn')), 200);
+      expect(find.byKey(const ValueKey('miniapp-export-btn')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PStack P7: string picked option and string/double numeric state never crash runner',
+    (t) async {
+      final store = Memory();
+      final api = _MiniAppsApi(store);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+
+      final appWithNonIntState = <String, dynamic>{
+        'id': 'app_p7',
+        'title': 'P7 안전 렌더링 보드',
+        'description': '문자열 선택지·숫자 상태 호환 검증',
+        'category': 'daily',
+        'theme': 'peach',
+        'icon_emoji': '🏝️',
+        'generated_by': 'gemini',
+        'pinned': false,
+        'blocks': [
+          {
+            'id': 's1',
+            'type': 'split_calc',
+            'title': 'N빵',
+            'total_krw': 30000,
+            'people': 2,
+          },
+          {
+            'id': 't1',
+            'type': 'tracker_log',
+            'title': '물 마시기',
+            'unit': '잔',
+            'target': '5',
+          },
+          {
+            'id': 'd1',
+            'type': 'decision_picker',
+            'title': '점심 메뉴',
+            'options': ['김치찌개', '짜장면', '초밥'],
+          },
+        ],
+        'state': {
+          'picked': {'d1': '짜장면'},
+          'split_by_id': {
+            's1': {'total_krw': '45000', 'people': 3.0},
+          },
+        },
+      };
+      api.apps.add(appWithNonIntState);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(),
+          home: MiniAppRunnerPage(desk: desk, initialApp: appWithNonIntState),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(t.takeException(), isNull);
+      expect(find.textContaining('15,000원'), findsWidgets);
+      expect(find.textContaining('짜장면'), findsWidgets);
+      expect(find.text('0/5 잔'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MiniAppRunnerPage updates rendered app and state when initialApp changes in didUpdateWidget',
+    (t) async {
+      final store = Memory();
+      final api = _MiniAppsApi(store);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+
+      final appA = <String, dynamic>{
+        'id': 'app_a',
+        'title': '첫 번째 미니앱 A',
+        'description': '첫 앱 설명',
+        'category': 'daily',
+        'theme': 'mint',
+        'icon_emoji': '🌿',
+        'generated_by': 'gemini',
+        'pinned': false,
+        'blocks': [
+          {'id': 'c1', 'type': 'checklist', 'title': 'A 체크', 'items': ['항목 A']},
+        ],
+        'state': <String, dynamic>{},
+      };
+      final appB = <String, dynamic>{
+        'id': 'app_b',
+        'title': '두 번째 미니앱 B',
+        'description': '둘째 앱 설명',
+        'category': 'travel',
+        'theme': 'sky',
+        'icon_emoji': '🚄',
+        'generated_by': 'gemini',
+        'pinned': false,
+        'blocks': [
+          {'id': 'c2', 'type': 'checklist', 'title': 'B 체크', 'items': ['항목 B']},
+        ],
+        'state': <String, dynamic>{},
+      };
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(),
+          home: MiniAppRunnerPage(desk: desk, initialApp: appA),
+        ),
+      );
+      await t.pump();
+      expect(find.text('첫 번째 미니앱 A'), findsOneWidget);
+
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(),
+          home: MiniAppRunnerPage(desk: desk, initialApp: appB),
+        ),
+      );
+      await t.pump();
+      expect(find.text('두 번째 미니앱 B'), findsOneWidget);
+      expect(find.text('항목 B'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'runner says who designed the board: hub AI, or the built-in frame when AI design failed',
+    (t) async {
+      final store = Memory();
+      final api = _MiniAppsApi(store);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      Json board(String by) => <String, dynamic>{
+        'id': 'app_$by',
+        'title': '회식 정산',
+        'description': '6명 N빵',
+        'category': 'daily',
+        'theme': 'peach',
+        'icon_emoji': '🍻',
+        'generated_by': by,
+        'pinned': false,
+        'blocks': [
+          {'id': 's1', 'type': 'split_calc', 'title': 'N빵', 'total_krw': 180000, 'people': 6},
+        ],
+        'state': <String, dynamic>{},
+      };
+
+      await t.pumpWidget(MaterialApp(key: UniqueKey(), home: MiniAppRunnerPage(desk: desk, initialApp: board('hub'))));
+      await t.pumpAndSettle();
+      expect(find.textContaining('무료·로컬 AI 제작'), findsOneWidget);
+
+      await t.pumpWidget(MaterialApp(key: UniqueKey(), home: MiniAppRunnerPage(desk: desk, initialApp: board('offline'))));
+      await t.pumpAndSettle();
+      expect(find.textContaining('기본 틀'), findsOneWidget);
+      expect(find.textContaining('AI 제작'), findsNothing);
     },
   );
 }

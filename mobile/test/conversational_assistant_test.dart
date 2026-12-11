@@ -22,6 +22,7 @@ class _AssistantApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path == '/v1/chat/plan') {
       return {'connected': false, 'pending': false};

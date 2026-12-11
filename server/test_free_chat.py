@@ -232,7 +232,7 @@ class ProviderFreeAdapterTests(unittest.TestCase):
 
             with (
                 patch.object(g, '_client', side_effect=fake_client),
-                patch.object(g, '_session', side_effect=LedgerError(409, '만료됨')),
+                patch.object(g, '_session', side_effect=g._login()),
                 self.assertRaises(LedgerError),
             ):
                 client.answer_free('다시 물어보기')

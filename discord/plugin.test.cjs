@@ -192,3 +192,24 @@ test('favorite bus, bus watch creation, and watch listing route through pobi API
     ['GET','watches/list',undefined],
   ]);
 });
+
+test('assertOwnerCurrent failure reports owner-DM denial instead of backend outage', async () => {
+  let called = false;
+  const surface = createSurface({
+    ownerId: ctx.senderId,
+    key: 'fixture',
+    request: async () => {
+      called = true;
+      return {tasks: []};
+    },
+  });
+  const res = await surface.command.handler({
+    ...ctx,
+    args: '목록',
+    assertOwnerCurrent: () => {
+      throw new Error('stale owner');
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(res.text, '소유자 개인 DM에서 열어 주세요.');
+});

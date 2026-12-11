@@ -59,6 +59,7 @@ class _ProgressApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path == '/v1/product-searches/web') {
       expect(body?['query'], _query);

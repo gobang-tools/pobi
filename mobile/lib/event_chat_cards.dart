@@ -23,7 +23,9 @@ class _EventChatCardsState extends State<EventChatCards> {
     return (reply['events'] as List).cast<Json>();
   }
 
-  void _refresh() => setState(() => response = _load());
+  void _refresh() => setState(() {
+    response = _load();
+  });
 
   Future<void> _open([String? id]) async {
     await Navigator.of(context).push<void>(

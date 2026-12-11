@@ -65,7 +65,7 @@ class _BasketEditorState extends State<_BasketEditor> {
   final prior = <Json>[];
   final dateSources = <String, String>{};
   late String store, status;
-  bool matched = false, fetching = false, imported = false;
+  bool matched = false, fetching = false, imported = false, validationFailed = false;
   String? checkedAt;
   bool? dawn, minimum, unplanned;
   String? historyInfo;
@@ -215,7 +215,12 @@ class _BasketEditorState extends State<_BasketEditor> {
   }
 
   Future<void> _submit() async {
-    if (!widget.enabled || !form.currentState!.validate()) return;
+    if (!widget.enabled) return;
+    if (!form.currentState!.validate()) {
+      setState(() => validationFailed = true);
+      return;
+    }
+    if (validationFailed) setState(() => validationFailed = false);
     if (create) {
       await widget.save({
         'title': title.text.trim(),
@@ -321,17 +326,36 @@ class _BasketEditorState extends State<_BasketEditor> {
         ),
       );
 
-  Widget _text(TextEditingController c, String label) => TextFormField(
-    controller: c,
-    decoration: InputDecoration(labelText: label),
-    validator: (v) => (v ?? '').trim().isEmpty ? '$label 입력이 필요해요.' : null,
-  );
+  Widget _text(
+    TextEditingController c,
+    String label, {
+    String? hintText,
+    ValueChanged<String>? onChanged,
+  }) =>
+      TextFormField(
+        controller: c,
+        decoration: InputDecoration(labelText: label, hintText: hintText),
+        onChanged: onChanged,
+        validator: (v) => (v ?? '').trim().isEmpty ? '$label 입력이 필요해요.' : null,
+      );
 
-  List<Widget> _createFields() => [
-    if (widget.record != null)
-      const Note(
-        '지난 주문의 품목·규격·수량을 담았어요. 그대로 저장하거나 달라진 것만 바꾸세요. 쿠폰과 배송비는 이번 주문서로 비교해요.',
-      ),
+  List<Widget> _createFields() {
+    final missingSpecs = [
+      for (final item in items)
+        if (item.name.text.trim().isNotEmpty && item.spec.text.trim().isEmpty)
+          item.name.text.trim(),
+    ];
+    return [
+      if (widget.record?['said'] == true)
+        Note(
+          missingSpecs.isEmpty
+              ? '말씀하신 품목을 적어 두었어요. 규격과 수량을 확인하고 저장해 주세요. 가격은 저장한 뒤 쿠팡·컬리·네이버 주문서 금액을 넣으면 비교해요.'
+              : '말씀하신 품목을 적어 두었어요. 비어 있는 규격·옵션(${missingSpecs.join(' · ')})과 수량을 채운 뒤 저장해 주세요. 가격은 저장한 뒤 쿠팡·컬리·네이버 주문서 금액을 넣으면 비교해요.',
+        )
+      else if (widget.record != null)
+        const Note(
+          '지난 주문의 품목·규격·수량을 담았어요. 그대로 저장하거나 달라진 것만 바꾸세요. 쿠폰과 배송비는 이번 주문서로 비교해요.',
+        ),
     _text(title, '장바구니 이름'),
     _storeField('평소 주문할 곳'),
     _date('deadline', '필요한 도착 시각 (한국시간)', required: true),
@@ -363,7 +387,21 @@ class _BasketEditorState extends State<_BasketEditor> {
             ),
             _text(item.name, '상품명'),
             const SizedBox(height: 10),
-            _text(item.spec, '규격·옵션'),
+            _text(
+              item.spec,
+              '규격·옵션',
+              hintText: '예: 1L, 30구, 한 봉지',
+              onChanged: (_) => setState(() {
+                if (validationFailed &&
+                    items.every(
+                      (i) =>
+                          i.name.text.trim().isNotEmpty &&
+                          i.spec.text.trim().isNotEmpty,
+                    )) {
+                  validationFailed = false;
+                }
+              }),
+            ),
             const SizedBox(height: 10),
             TextFormField(
               controller: item.quantity,
@@ -410,7 +448,8 @@ class _BasketEditorState extends State<_BasketEditor> {
           });
         },
       ),
-  ];
+    ];
+  }
 
   List<Widget> _checkoutFields() => [
     if (quote)
@@ -505,6 +544,14 @@ class _BasketEditorState extends State<_BasketEditor> {
           children: [
             for (final field in create ? _createFields() : _checkoutFields())
               Padding(padding: const EdgeInsets.only(bottom: 12), child: field),
+            if (validationFailed)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: Note(
+                  '비어 있는 필수 칸(규격·옵션 등)을 채운 뒤 다시 저장해 주세요.',
+                  attention: true,
+                ),
+              ),
             FilledButton(
               onPressed: widget.enabled && (!quote || checkedAt != null)
                   ? _submit

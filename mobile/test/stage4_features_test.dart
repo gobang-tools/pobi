@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pobi_mobile/bus_booking.dart';
 import 'package:pobi_mobile/desk.dart';
 import 'package:pobi_mobile/design.dart';
 import 'package:pobi_mobile/rail_booking.dart';
@@ -73,6 +74,7 @@ class _Stage4Api extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     calls.add((method, path, body));
     if (path == '/v1/web-session/sites') {
@@ -119,6 +121,9 @@ class _Stage4Api extends FakeApi {
     }
     if (path == '/v1/watches/create') {
       return {'id': 'w-1', ...?body};
+    }
+    if (path == '/v1/watches/list') {
+      return {'watches': <Json>[]};
     }
     if (path == '/v1/briefing/today') {
       return {
@@ -616,21 +621,26 @@ void main() {
         await t.pumpAndSettle();
       }
 
-      // 1) Initial Dec 5 Busan -> Seoul after 15:00
-      await say('12월 5일 부산에서 서울 오는거 15시 이후 기차 예매해달라고');
-      expect(find.textContaining('2026-12-05 · 부산 → 서울 (15:00~23:59)'), findsOneWidget);
+      final futureKst = DateTime.now().toUtc().add(const Duration(hours: 9, days: 1));
+      final futurePromptDate = '${futureKst.month}월 ${futureKst.day}일';
+      final futureIsoDate =
+          '${futureKst.year}-${futureKst.month.toString().padLeft(2, '0')}-${futureKst.day.toString().padLeft(2, '0')}';
+
+      // 1) Initial future date Busan -> Seoul after 15:00
+      await say('$futurePromptDate 부산에서 서울 오는거 15시 이후 기차 예매해달라고');
+      expect(find.textContaining('$futureIsoDate · 부산 → 서울 (15:00~23:59)'), findsOneWidget);
 
       // 2) Complaint about 15:17 must NOT shrink 15:00~23:59 to 15:17~18:17
       await say('15시 17분 출발하는거 세시간 반이나 걸리네 다른거 없나 더 짧은거');
       expect(
-        find.textContaining('2026-12-05 · 부산 → 서울 (15:00~23:59) · 고속선 단시간(우회 제외) 우선'),
+        find.textContaining('$futureIsoDate · 부산 → 서울 (15:00~23:59) · 고속선 단시간(우회 제외) 우선'),
         findsOneWidget,
       );
 
       // 3) '기차 중에서' must NOT wipe origin/destination
       await say('14시 20분 이후 기차 중에서 입석을 하더라도 덜 서있고 싶거든');
       expect(
-        find.textContaining('2026-12-05 · 부산 → 서울 (14:20~23:59) · 최소 입석·최장 착석 우선'),
+        find.textContaining('$futureIsoDate · 부산 → 서울 (14:20~23:59) · 최소 입석·최장 착석 우선'),
         findsOneWidget,
       );
 
@@ -682,6 +692,111 @@ void main() {
       await t.tap(find.text('기차표 예매'));
       await t.pumpAndSettle();
       expect(find.textContaining('부산 → 서울'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Layer 2: a rail sentence with a weekday still sends its stations and time to the web session',
+    (t) async {
+      final store = Memory();
+      final api = _Stage4Api(store);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      final font = await screenFont(t);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(font: font),
+          home: PobiChatPage(desk: desk, onReview: (_, _) async {}, onPortfolio: () async {}),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, '금요일 저녁 부산역에서 서울역 가는 KTX 표 예매 좀 해줘');
+      await t.testTextInput.receiveAction(TextInputAction.send);
+      await t.pumpAndSettle();
+
+      final cta = find.text('코레일 예매 앞단 확인 (스크린샷)').last;
+      await t.ensureVisible(cta);
+      await t.tap(cta);
+      await t.pumpAndSettle();
+
+      final body = api.calls.lastWhere((c) => c.$2 == '/v1/web-session/open').$3!;
+      expect(body['site'], 'korail');
+      expect(body['query'] as String, allOf(contains('부산 서울'), contains('18:00')));
+      expect(body['goal'] as String, allOf(contains('부산→서울'), contains('18:00 이후'), contains('KTX')));
+      expect((body['query'] as String).length, lessThanOrEqualTo(80));
+      expect((body['goal'] as String).length, lessThanOrEqualTo(160));
+    },
+  );
+
+  testWidgets(
+    'Layer 2: the bus screen waits for the stop pick, then sends the picked stops to the web session',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 1600);
+      addTearDown(t.view.reset);
+      final store = Memory();
+      final api = _Stage4Api(store);
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      final font = await screenFont(t);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(font: font),
+          home: BusBookingPage(desk: desk, initialText: '토요일 9시 광주에서 부산 가는 고속버스'),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      final chrome = find.ancestor(
+        of: find.text('맥 전용 Chrome으로 KOBUS 자동 탐색'),
+        matching: find.byWidgetPredicate((w) => w is FilledButton),
+      );
+      expect(t.widget<FilledButton>(chrome).onPressed, isNull);
+      expect(find.text('정류장을 고르면 맥 전용 Chrome 탐색을 시작할 수 있어요.'), findsOneWidget);
+
+      await t.tap(find.widgetWithText(ChoiceChip, '광주(유·스퀘어)'));
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(ChoiceChip, '서부산(사상)'));
+      await t.pumpAndSettle();
+      expect(t.widget<FilledButton>(chrome).onPressed, isNotNull);
+
+      await t.tap(chrome);
+      await t.pumpAndSettle();
+      final body = api.calls.lastWhere((c) => c.$2 == '/v1/web-session/open').$3!;
+      expect(body['site'], 'kobus');
+      expect(body['query'], '광주(유·스퀘어) 서부산(사상)');
+      expect(body['goal'] as String, allOf(contains('광주(유·스퀘어)에서 서부산(사상)'), contains('토요일'), contains('09:00')));
+    },
+  );
+
+  testWidgets(
+    'Layer 2: a bus sentence with no route takes the route from the saved favorite and keeps its own weekday',
+    (t) async {
+      final store = Memory();
+      final api = _Stage4Api(store);
+      api.prefs = {
+        'favorite_bus': {
+          'origin': '원주',
+          'destination': '서울경부',
+          'weekday': '금요일',
+          'time': '18:00',
+          'party': 1,
+          'site': 'kobus',
+        },
+      };
+      final desk = Desk(api, store);
+      expect(await desk.pair('https://100.64.0.10:18875', 'code', '내 폰'), true);
+      final font = await screenFont(t);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: pobiTheme(font: font),
+          home: BusBookingPage(desk: desk, initialText: '토요일 고속버스 예매해줘'),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('원주 → 서울경부'), findsOneWidget);
+      expect(find.textContaining('(토요일) · 18:00 출발'), findsOneWidget);
+      expect(find.text('출발 정류장을 골라 주세요'), findsNothing);
     },
   );
 }

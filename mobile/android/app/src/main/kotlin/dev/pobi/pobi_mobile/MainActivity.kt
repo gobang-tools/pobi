@@ -42,7 +42,10 @@ class MainActivity : FlutterActivity() {
     private val keyStore get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val prefs get() = getSharedPreferences("pobi", MODE_PRIVATE)
     private var prompt: CancellationSignal? = null
+    private var speechRecognizer: SpeechRecognizer? = null
     private var homeReply: MethodChannel.Result? = null
+    private var receiptReply: MethodChannel.Result? = null
+    private val receiptReqCode = 4821
     private val mainHandler = Handler(Looper.getMainLooper())
     private val homeTimeout = Runnable { finishHome(false) }
     private val handoffAction = "dev.pobi.pobi_mobile.MAP_HANDOFF"
@@ -64,6 +67,41 @@ class MainActivity : FlutterActivity() {
             if (handoffs.size >= 32 && !handoffs.containsKey(id)) return
             handoffs[id] = HomeMarker(version, now + if (proof == null) 300_000L else 15_000L, proof)
             resultCode = 1
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != receiptReqCode) return
+        val reply = receiptReply ?: return
+        receiptReply = null
+        if (resultCode != RESULT_OK || data?.data == null) {
+            reply.success(null)
+            return
+        }
+        val uri = data.data!!
+        try {
+            val mime = contentResolver.getType(uri) ?: ""
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.size > 4 * 1024 * 1024) {
+                reply.error("file_too_large", "4MB 이하 파일만 선택할 수 있어요.", null)
+                return
+            }
+            val kind = when {
+                mime.contains("pdf") -> "pdf"
+                mime.startsWith("text/") -> "text"
+                else -> "image"
+            }
+            reply.success(
+                mapOf(
+                    "kind" to kind,
+                    "name" to (uri.lastPathSegment ?: "receipt"),
+                    "b64" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+                ),
+            )
+        } catch (_: Exception) {
+            reply.error("picker_failed", "파일을 읽지 못했어요.", null)
         }
     }
 
@@ -121,6 +159,20 @@ class MainActivity : FlutterActivity() {
                     "openFinanceDocuments", "openFinancePortfolio" -> {
                         startActivity(Intent(this, FinanceDocumentsActivity::class.java).putExtra("portfolio", call.method == "openFinancePortfolio"))
                         reply.success(null)
+                    }
+                    "pickReceiptDocument" -> {
+                        if (receiptReply != null) {
+                            reply.error("picker_busy", "이미 파일을 선택 중이에요.", null)
+                        } else {
+                            val kind = call.arguments as? String ?: "photo"
+                            receiptReply = reply
+                            val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = if (kind == "pdf") "application/pdf" else "image/*"
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(pick, receiptReqCode)
+                        }
                     }
                     "canReturnToHome" -> reply.success(canHandOff(call.argument("id"), call.argument("version")))
                     "returnToHome" -> {
@@ -180,6 +232,16 @@ class MainActivity : FlutterActivity() {
                         if (call.method != "openRepurchaseProduct" && browser != null && browser != "android") intent.setPackage(browser)
                         startActivity(intent)
                         reply.success(null)
+                    }
+                    "openWebHandoff" -> {
+                        // A web task the Mac could not finish, opened on the phone. Checked here again, not only in Dart.
+                        val url = webHandoffUri(call.arguments as? String)
+                        if (url == null) {
+                            reply.error("handoff_blocked", "이 주소는 휴대폰에서 열 수 없어요.", null)
+                        } else {
+                            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+                            reply.success(null)
+                        }
                     }
                     "openTablingApp" -> {
                         require(call.arguments == null)
@@ -245,6 +307,70 @@ class MainActivity : FlutterActivity() {
                             reply.success(false)
                         }
                     }
+                    "openKakaoMap" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val query = (args?.get("query") as? String)?.trim() ?: ""
+                        require(query.isNotEmpty() && query.length <= 80)
+                        val encoded = Uri.encode(query)
+                        val kmapIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("kakaomap://search?q=$encoded"),
+                        ).addCategory(Intent.CATEGORY_BROWSABLE)
+                        val webIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://m.map.kakao.com/actions/searchView?q=$encoded"),
+                        ).addCategory(Intent.CATEGORY_BROWSABLE)
+                        try {
+                            if (kmapIntent.resolveActivity(packageManager) != null) {
+                                startActivity(kmapIntent)
+                            } else {
+                                startActivity(webIntent)
+                            }
+                            reply.success(true)
+                        } catch (_: RuntimeException) {
+                            reply.success(false)
+                        }
+                    }
+                    "openPayCompanion" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val method = (args?.get("method") as? String)?.trim() ?: ""
+                        val pair = when (method) {
+                            "naver_pay" -> Pair("com.nhn.android.search", "https://new-m.pay.naver.com/")
+                            "kakao_pay" -> Pair("com.kakao.talk", "https://www.kakaopay.com/")
+                            "toss_pay" -> Pair("viva.republica.toss", "https://toss.im/")
+                            else -> throw IllegalArgumentException()
+                        }
+                        try {
+                            val appIntent = packageManager.getLaunchIntentForPackage(pair.first)
+                            if (appIntent != null) {
+                                startActivity(appIntent)
+                            } else {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pair.second)).addCategory(Intent.CATEGORY_BROWSABLE))
+                            }
+                            reply.success(true)
+                        } catch (_: RuntimeException) {
+                            reply.success(false)
+                        }
+                    }
+                    "shareText" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val rawText = (args?.get("text") as? String)?.trim() ?: ""
+                        require(rawText.isNotEmpty() && rawText.length <= 4000)
+                        val subject = (args?.get("subject") as? String)?.trim()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, rawText)
+                            if (!subject.isNullOrEmpty()) {
+                                putExtra(Intent.EXTRA_SUBJECT, subject.take(120))
+                            }
+                        }
+                        try {
+                            startActivity(Intent.createChooser(sendIntent, "공유하기"))
+                            reply.success(true)
+                        } catch (_: RuntimeException) {
+                            reply.success(false)
+                        }
+                    }
                     "openGroceryCart" -> {
                         val address = when (call.arguments) {
                             "coupang" -> "https://checkout.coupang.com/"
@@ -280,6 +406,26 @@ class MainActivity : FlutterActivity() {
                     }
                     "publicKey" -> reply.success(approvalPublicKey())
                     "sign" -> sign(call.arguments as String, reply)
+                    "simConfig" -> {
+                        val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                        if (!isDebuggable) {
+                            reply.success(emptyMap<String, String>())
+                        } else {
+                            val cfgFile = java.io.File(filesDir, "pobi_debug_sim.json")
+                            if (!cfgFile.isFile) {
+                                reply.success(emptyMap<String, String>())
+                            } else {
+                                val obj = org.json.JSONObject(cfgFile.readText(Charsets.UTF_8))
+                                reply.success(
+                                    mapOf(
+                                        "pair" to obj.optString("pair", ""),
+                                        "scene" to obj.optString("scene", ""),
+                                        "ca_b64" to obj.optString("ca_b64", ""),
+                                    ),
+                                )
+                            }
+                        }
+                    }
                     else -> reply.notImplemented()
                 }
             } catch (_: Exception) {
@@ -287,7 +433,6 @@ class MainActivity : FlutterActivity() {
             }
         }
         val speechChannel = MethodChannel(messenger, "pobi/speech")
-        var recognizer: SpeechRecognizer? = null
         speechChannel.setMethodCallHandler { call, reply ->
             when (call.method) {
                 "isAvailable" -> {
@@ -302,12 +447,12 @@ class MainActivity : FlutterActivity() {
                         reply.error("permission_denied", "마이크 권한을 허용한 뒤 다시 눌러 주세요.", null)
                         return@setMethodCallHandler
                     }
-                    recognizer?.destroy()
+                    speechRecognizer?.destroy()
                     val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
                     ) SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
                     else SpeechRecognizer.createSpeechRecognizer(this)
-                    recognizer = rec
+                    speechRecognizer = rec
                     rec.setRecognitionListener(object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {}
                         override fun onBeginningOfSpeech() {}
@@ -339,13 +484,13 @@ class MainActivity : FlutterActivity() {
                     reply.success(mapOf("onDevice" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && SpeechRecognizer.isOnDeviceRecognitionAvailable(this))))
                 }
                 "stopListening" -> {
-                    recognizer?.stopListening()
+                    speechRecognizer?.stopListening()
                     reply.success(null)
                 }
                 "cancel" -> {
-                    recognizer?.cancel()
-                    recognizer?.destroy()
-                    recognizer = null
+                    speechRecognizer?.cancel()
+                    speechRecognizer?.destroy()
+                    speechRecognizer = null
                     reply.success(null)
                 }
                 else -> reply.notImplemented()
@@ -369,7 +514,38 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         finishHome(false)
         prompt?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
         super.onDestroy()
+    }
+
+    // POBI_HANDOFF_HOSTS_BEGIN — must equal pobiHandoffHosts in lib/web_handoff.dart (test/web_handoff_test.dart).
+    private val webHandoffHosts = setOf(
+        "msearch.shopping.naver.com", "m.place.naver.com", "m.search.naver.com", "booking.naver.com",
+        "www.korail.com", "etk.srail.kr", "www.kobus.co.kr", "txbus.t-money.co.kr",
+        "app.catchtable.co.kr", "www.tabling.co.kr", "www.oliveyoung.co.kr", "www.daisomall.co.kr",
+        "www.musinsa.com", "ohou.se", "www.coupang.com", "www.kurly.com",
+        "www.11st.co.kr", "m.gmarket.co.kr", "yeyak.seoul.go.kr", "www.gov.kr",
+    )
+    // POBI_HANDOFF_HOSTS_END
+
+    private val webHandoffBlockedSuffixes = listOf(
+        ".local", ".localhost", ".internal", ".lan", ".home", ".ts.net", ".test", ".invalid",
+        "kbstar.com", "shinhan.com", "wooribank.com", "hanabank.com", "ibk.co.kr", "nonghyup.com",
+        "kakaobank.com", "tossbank.com", "citibank.co.kr", "standardchartered.co.kr", "busanbank.co.kr",
+        "kfcc.co.kr", "epostbank.go.kr", "kdb.co.kr", "suhyup-bank.com", "knbank.co.kr", "dgb.co.kr",
+    )
+
+    /** https only, no user/password, default port, no IP or local name, no bank, built-in hosts only. */
+    private fun webHandoffUri(raw: String?): Uri? {
+        if (raw == null || raw.isEmpty() || raw.length > 2048) return null
+        val uri = try { java.net.URI(raw) } catch (_: Exception) { return null }
+        if (uri.scheme != "https" || uri.rawUserInfo != null) return null
+        if (uri.port != -1 && uri.port != 443) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host.isEmpty() || host.contains(':') || Regex("[0-9.]+").matches(host) || host == "localhost") return null
+        if (webHandoffBlockedSuffixes.any { host.endsWith(it) } || host !in webHandoffHosts) return null
+        return Uri.parse(raw)
     }
 
     private fun isEventSource(raw: String): Boolean {

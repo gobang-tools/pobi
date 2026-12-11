@@ -282,7 +282,11 @@ Future<bool> launchCatchTableHandoff({
       // Fall back to CatchTable's official web URL when the app route cannot open.
     }
   }
-  await channel.invokeMethod<void>('openSource', 'https://app.catchtable.co.kr/');
+  try {
+    await channel.invokeMethod<void>('openSource', 'https://app.catchtable.co.kr/');
+  } on Exception {
+    return false;
+  }
   return false;
 }
 

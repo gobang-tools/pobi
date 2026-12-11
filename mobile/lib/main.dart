@@ -47,6 +47,12 @@ class _PobiAppState extends State<PobiApp> {
   final workspace = GlobalKey<_WorkspaceState>();
   final tools = _ToolRoutes();
 
+  @override
+  void dispose() {
+    tools.current.dispose();
+    super.dispose();
+  }
+
   void _resumeConversation() {
     final navigator = tools.navigator;
     if (navigator == null || tools.top is! PageRoute) return;
@@ -139,11 +145,36 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     _bootWorkspace();
   }
 
+  Future<void> _tryAutoPairBundle(String raw, {bool clearUsbOnSuccess = false}) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final parts = trimmed.split('|');
+    if (parts.length != 3) return;
+    final origin = parts[0].trim();
+    final pairCode = parts[1].trim();
+    final pairLabel = parts[2].trim();
+    final targetAuth = Uri.tryParse(origin)?.authority;
+    if (!desk.paired || (targetAuth != null && desk.serverHost != targetAuth)) {
+      final ok = await desk.pair(origin, pairCode, pairLabel);
+      debugPrint('POBI_AUTO_PAIR ok=$ok error=${desk.error} storageBlocked=${desk.storageBlocked}');
+      if (ok && clearUsbOnSuccess) {
+        await Desk.clearUsbBootstrap();
+      }
+    }
+  }
+
   Future<void> _bootWorkspace() async {
     await desk.start();
-    if (!kDebugMode ||
-        Platform.environment.containsKey('FLUTTER_TEST') ||
-        !mounted) {
+    if (Platform.environment.containsKey('FLUTTER_TEST') || !mounted) {
+      return;
+    }
+    final usbPair = await Desk.loadUsbBootstrap();
+    if (!mounted) return;
+    if (usbPair.isNotEmpty) {
+      await _tryAutoPairBundle(usbPair, clearUsbOnSuccess: true);
+      if (!mounted) return;
+    }
+    if (!kDebugMode) {
       return;
     }
     final sim = await Desk.loadSimConfig();
@@ -152,17 +183,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ? sim['pair']!
         : (Platform.environment['POBI_SIM_PAIR']?.trim() ?? '');
     if (simPair.isNotEmpty) {
-      final parts = simPair.split('|');
-      if (parts.length == 3) {
-        final origin = parts[0].trim();
-        final code = parts[1].trim();
-        final label = parts[2].trim();
-        final targetAuth = Uri.tryParse(origin)?.authority;
-        if (!desk.paired || (targetAuth != null && desk.serverHost != targetAuth)) {
-          final ok = await desk.pair(origin, code, label);
-          debugPrint('POBI_SIM_PAIR ok=$ok error=${desk.error} storageBlocked=${desk.storageBlocked}');
-        }
-      }
+      await _tryAutoPairBundle(simPair);
+      if (!mounted) return;
     }
     if (!mounted || _simSceneLaunched || !desk.paired) {
       debugPrint('POBI_SIM_BOOT paired=${desk.paired} storageBlocked=${desk.storageBlocked} err=${desk.error}');
@@ -328,7 +350,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (choice != 'new') return;
     }
     final received = await desk.createTask(kind, place);
-    if (!mounted || initial == null) return;
+    if (!mounted || viewingDesk) return;
     if (received != null) {
       _show(received);
     } else if (desk.error != null) {
@@ -523,6 +545,25 @@ class _PairPageState extends State<PairPage> {
   final server = TextEditingController(),
       code = TextEditingController(),
       label = TextEditingController(text: Platform.isIOS ? '내 아이폰' : '내 안드로이드');
+  bool _showCode = false;
+
+  Future<void> _pastePairBundle() async {
+    final clip = await Clipboard.getData('text/plain');
+    final raw = (clip?.text ?? '').trim();
+    if (!mounted || raw.isEmpty) return;
+    final parts = raw.split('|');
+    if (parts.length == 3) {
+      server.text = parts[0].trim();
+      code.text = parts[1].trim();
+      final lbl = parts[2].trim();
+      if (lbl.isNotEmpty) label.text = lbl;
+    } else if (raw.startsWith('https://')) {
+      server.text = raw;
+    } else {
+      code.text = raw;
+    }
+  }
+
   @override
   void dispose() {
     server.dispose();
@@ -534,85 +575,107 @@ class _PairPageState extends State<PairPage> {
   @override
   Widget build(BuildContext context) {
     final desk = widget.desk;
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: '대화로 돌아가기',
-          onPressed: widget.chat,
-          icon: const Icon(Icons.arrow_back_rounded),
+    return ListenableBuilder(
+      listenable: desk,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: '대화로 돌아가기',
+            onPressed: widget.chat,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          title: const Text('기기 연결'),
         ),
-        title: const Text('기기 연결'),
-      ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 550),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
-              children: [
-                const Text(
-                  '내 맥에 연결하기',
-                  style: TextStyle(
-                    fontSize: 30,
-                    height: 1.2,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -1.4,
-                  ),
-                ),
-                const SizedBox(height: 9),
-                const AssistantPrompt(
-                  '맥에서 받은 주소와 일회용 코드를 알려 주세요. 연결하면 이 휴대폰에서 작업을 부탁하고 결과를 볼 수 있어요.',
-                ),
-                const SizedBox(height: 24),
-                if (desk.error != null) Note(desk.error!, attention: true),
-                if (desk.storageBlocked)
-                  FilledButton(
-                    onPressed: desk.busy ? null : desk.start,
-                    child: const Text('보안 저장소 다시 열기'),
-                  )
-                else ...[
-                  TextField(
-                    controller: server,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      labelText: '맥의 HTTPS 주소',
-                      hintText: 'https://pobi.example.net',
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 550),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(24, 36, 24, 32),
+                children: [
+                  const Text(
+                    '내 맥에 연결하기',
+                    style: TextStyle(
+                      fontSize: 30,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -1.4,
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: code,
-                    obscureText: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(labelText: '일회용 등록 코드'),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: label,
-                    maxLength: 48,
-                    decoration: const InputDecoration(
-                      labelText: '이 기기 이름',
-                      counterText: '',
-                    ),
+                  const SizedBox(height: 9),
+                  const AssistantPrompt(
+                    '맥에서 받은 주소와 일회용 코드를 알려 주세요. 연결하면 이 휴대폰에서 작업을 부탁하고 결과를 볼 수 있어요.',
                   ),
                   const SizedBox(height: 24),
-                  FilledButton.icon(
-                    onPressed: desk.busy
-                        ? null
-                        : () {
-                            FocusScope.of(context).unfocus();
-                            desk.pair(server.text, code.text, label.text);
-                          },
-                    icon: const Icon(Icons.link),
-                    label: Text(desk.busy ? '연결하는 중…' : '기기 연결'),
-                  ),
+                  if (desk.error != null) Note(desk.error!, attention: true),
+                  if (desk.storageBlocked)
+                    FilledButton(
+                      onPressed: desk.busy ? null : desk.start,
+                      child: const Text('보안 저장소 다시 열기'),
+                    )
+                  else ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('pair-paste-bundle-btn'),
+                        onPressed: desk.busy ? null : _pastePairBundle,
+                        icon: const Icon(Icons.content_paste_go_rounded, size: 18),
+                        label: const Text('클립보드에서 연결 정보 채우기'),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: server,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: '맥의 HTTPS 주소',
+                        hintText: 'https://내맥.tail00000.ts.net:18875',
+                        helperText: 'IP 숫자(100.x.x.x) 대신 Tailscale 도메인(ts.net)을 입력하세요.',
+                        helperMaxLines: 2,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: code,
+                      obscureText: !_showCode,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: InputDecoration(
+                        labelText: '일회용 등록 코드',
+                        suffixIcon: IconButton(
+                          tooltip: _showCode ? '코드 가리기' : '코드 보기',
+                          onPressed: () => setState(() => _showCode = !_showCode),
+                          icon: Icon(_showCode ? Icons.visibility_off : Icons.visibility),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: label,
+                      maxLength: 48,
+                      decoration: const InputDecoration(
+                        labelText: '이 기기 이름',
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    FilledButton.icon(
+                      onPressed: desk.busy
+                          ? null
+                          : () {
+                              FocusScope.of(context).unfocus();
+                              desk.pair(server.text, code.text, label.text);
+                            },
+                      icon: const Icon(Icons.link),
+                      label: Text(desk.busy ? '연결하는 중…' : '기기 연결'),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -656,16 +719,16 @@ class DevicesPage extends StatelessWidget {
             children: [
               for (final device in desk.devices)
                 ListTile(
-                  title: Text(device['label'] as String),
+                  title: Text('${device['label'] ?? '등록 기기'}'),
                   subtitle: Text(
                     "${device['revoked'] == true
                         ? '등록 해제됨'
                         : device['id'] == desk.deviceId
                         ? '현재 기기 · 등록됨'
-                        : '등록됨'}\n마지막 연결  ${moment(device['last_seen_at'] as String?)}",
+                        : '등록됨'}\n마지막 연결  ${moment(device['last_seen_at'] is String ? device['last_seen_at'] as String : null)}",
                   ),
                   leading: const Icon(Icons.smartphone),
-                  trailing: device['revoked'] == true
+                  trailing: device['revoked'] == true || device['id'] is! String
                       ? null
                       : IconButton(
                           tooltip: '이 기기 등록 해제',
@@ -679,12 +742,32 @@ class DevicesPage extends StatelessWidget {
                                     '이 기기에서 작업을 보거나 승인하려면 맥이 발급한 새 코드가 필요해요.',
                                     '등록 해제',
                                   )) {
-                                    await desk.revoke(device['id']);
+                                    await desk.revoke(device['id'] as String);
                                   }
                                 },
                         ),
                 ),
             ],
+          ),
+        ),
+      // A Mac that no longer answers cannot revoke this phone, and the pairing
+      // page stays hidden while a session exists. Offer a local-only reset.
+      if (desk.paired && !desk.online && !desk.busy)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: TextButton.icon(
+            icon: const Icon(Icons.phonelink_erase),
+            label: const Text('이 휴대폰 연결 정보 지우기'),
+            onPressed: () async {
+              if (await confirm(
+                context,
+                '이 휴대폰의 연결 정보를 지울까요?',
+                '맥에 연결되지 않을 때만 쓰세요. 맥에 남은 등록은 그대로라, 맥이 다시 켜지면 맥에서 이 기기를 해제해 주세요. 다시 쓰려면 맥에서 새 등록 코드를 받아야 해요.',
+                '연결 정보 지우기',
+              )) {
+                await desk.forgetThisPhone();
+              }
+            },
           ),
         ),
       if (desk.readiness.isNotEmpty) ...[
@@ -748,7 +831,7 @@ class DevicesPage extends StatelessWidget {
       SheetBox(
         padding: EdgeInsets.zero,
         child: ListTile(
-          title: const Text('이그와 대화'),
+          title: const Text('개인 비서 DM'),
           subtitle: const Text('Discord 개인 DM 열기'),
           leading: const Icon(Icons.chat_bubble_outline),
           trailing: const Icon(Icons.open_in_new, size: 18),

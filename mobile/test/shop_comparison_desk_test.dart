@@ -15,6 +15,7 @@ class _Api extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path != '/v1/shop-comparisons') {
       return super.call(origin, method, path, token: token, body: body);

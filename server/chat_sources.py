@@ -118,7 +118,7 @@ def _read_public_feed(topic, selection):
         raise ChatSourceError(502, '공식 목록을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.') from None
 
 
-def lookup_trains(journey):
+def lookup_trains(journey, *, allow_env_keys: bool = True):
     if not isinstance(journey, dict) or set(journey) != {'origin', 'destination', 'day', 'start', 'end'}:
         raise ChatSourceError(400, '출발·도착역, 날짜와 시간대를 확인해 주세요.')
     origin, destination = journey['origin'], journey['destination']
@@ -132,7 +132,7 @@ def lookup_trains(journey):
             raise ValueError()
     except (ValueError, TypeError):
         raise ChatSourceError(400, '출발·도착역, 날짜와 시간대를 확인해 주세요.') from None
-    key = os.environ.get('POBI_TAGO_SERVICE_KEY')
+    key = os.environ.get('POBI_TAGO_SERVICE_KEY') if allow_env_keys else None
     if not key:
         raise ChatSourceError(503, railway.NO_KEY[2])
     first = max(start, now.hour * 60 + now.minute + 1) if day == now.date() else start
@@ -153,7 +153,7 @@ def _selected(rows, selection):
     return chosen
 
 
-def public_request(data: dict) -> tuple[str, str]:
+def public_request(data: dict, *, allow_env_keys: bool = True) -> tuple[str, str]:
     if not isinstance(data, dict):
         raise ChatSourceError(400, '요청한 대화 주제와 항목을 확인해 주세요.')
     topic, intent = data.get('topic'), data.get('intent')
@@ -178,7 +178,7 @@ def public_request(data: dict) -> tuple[str, str]:
         question = f'{TOPICS[topic]}에서 {instruction}'
     if topic == 'rail' and 'journey' in data:
         journey = data['journey']
-        trains = lookup_trains(journey)
+        trains = lookup_trains(journey) if allow_env_keys else lookup_trains(journey, allow_env_keys=False)
         result = {
             **journey, 'timeZone': 'Asia/Seoul', 'trainCount': len(trains),
             'source': railway.SOURCE, 'scope': '운행 시간표. 좌석 잔여 여부는 코레일에서 별도 확인.',

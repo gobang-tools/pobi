@@ -12,6 +12,7 @@ import 'bus_booking.dart';
 import 'chat_provider.dart';
 import 'contest_feed.dart';
 import 'ai_contests.dart';
+import 'ai_mcp_hub_page.dart';
 import 'creator_connection.dart';
 import 'event_chat_cards.dart';
 import 'dacon_entry.dart';
@@ -21,6 +22,7 @@ import 'dining_agent.dart';
 import 'popular_products.dart';
 import 'desk.dart';
 import 'design.dart';
+import 'kakao_pay_hub_page.dart';
 import 'mini_apps_page.dart';
 import 'rail_booking.dart';
 import 'repurchase.dart';
@@ -30,6 +32,7 @@ import 'product_search_chat.dart';
 import 'shopping_rankings.dart';
 import 'shop_comparison_chat.dart';
 import 'voice_composer.dart';
+import 'web_handoff.dart';
 import 'web_session_page.dart';
 
 class PobiChatPage extends StatefulWidget {
@@ -70,6 +73,7 @@ class _Line {
     this.secondLabel,
     this.rail = false,
     this.railJourney,
+    this.railPrefill,
     this.comparison,
   });
   final String author, text;
@@ -77,7 +81,24 @@ class _Line {
   final String? label, secondLabel;
   final bool rail;
   final _Journey? railJourney;
+
+  /// Trip values read from the owner's sentence for the picker only. Unlike
+  /// [railJourney] it may be partial and never feeds the timetable lookup.
+  final RailPrefill? railPrefill;
   final Widget? comparison;
+
+  _Line withRailPrefill(RailPrefill prefill) => _Line(
+    author,
+    text,
+    action: action,
+    label: label,
+    secondAction: secondAction,
+    secondLabel: secondLabel,
+    rail: rail,
+    railJourney: railJourney,
+    railPrefill: prefill,
+    comparison: comparison,
+  );
 }
 
 typedef _Item = ({
@@ -115,6 +136,8 @@ class _PobiChatPageState extends State<PobiChatPage> {
   List<int> lastComparison = [];
   bool welcomeOpen = false;
   String? topic, source, pendingShop;
+  // The sentence that named a staple to buy; its items go with a follow-up like "싼 걸로 비교해".
+  String? _groceryCandidateText;
   int selected = 0, generation = 0, planCheck = 0;
   bool sending = false, plan = false, checking = false, freeChat = false;
   bool _userPickedProvider = false, _userDisabledFreeChat = false;
@@ -136,6 +159,12 @@ class _PobiChatPageState extends State<PobiChatPage> {
   String? origin, destination, day;
   _Journey? lastJourney;
   bool shareJourney = true;
+
+  /// What the owner's rail turns have said so far, kept apart from [lastJourney]
+  /// so a follow-up the AI answers ("한 시간 뒤 것도 있어?") still knows the stations.
+  RailPrefill? _railSaidEarlier;
+  int _ownerTurnNo = 0;
+  int _railSaidTurnNo = -9;
   (int, int)? hours;
   late final VoiceComposer _voice = widget.voiceComposer ?? VoiceComposer();
   late final bool _ownsVoice = widget.voiceComposer == null;
@@ -160,14 +189,99 @@ class _PobiChatPageState extends State<PobiChatPage> {
     r'^(?:(집(?:에있는)?안드로이드(?:폰)?|안드로이드(?:폰)?|아이폰|맥근처아이폰|휴대폰|폰)(?:에서|으로|로)?)?(쿠팡|토스쇼핑|토스)(?:앱)?(?:을|를)?(?:열어|켜)(?:줘|주세요|줄래)?[.!?]?$',
   );
   static final _finance = RegExp('카드|보험|금융|계좌|잔액|자산|포트폴리오');
+  static final _nonFinancialCardWords = RegExp(
+    r'그래픽\s*카드|sd\s*카드|마이크로\s*sd\s*카드|메모리\s*카드|유심\s*카드|랜\s*카드|사운드\s*카드|캡처\s*카드|'
+    r'생일\s*카드|축하\s*카드|감사\s*카드|크리스마스\s*카드|연하\s*카드|초대\s*카드|명함\s*카드|'
+    r'포토\s*카드|타로\s*카드|트럼프\s*카드|원카드|플래시\s*카드|카드\s*뉴스|'
+    r'기후\s*동행\s*카드|교통\s*카드|포인트\s*카드|멤버십\s*카드|제휴\s*카드|법인\s*카드|체크\s*카드|'
+    r'트래블\s*(?:월렛|로그)\s*카드|카드사|카드\s*할인|청구\s*할인|카드\s*할부\s*(?:결제)?|할부\s*결제|'
+    r'신용\s*카드\s*(?:매입|공제|연말|부가세)|완전\s*자차\s*보험|자차\s*보험|여행자\s*보험|예금\s*보험\s*공사|'
+    r'계좌\s*이체|계좌\s*번호\s*(?:잘못|오입력|착오)|착오\s*송금|정산\s*계좌|내\s*계좌로\s*(?:현금화|출금)',
+    caseSensitive: false,
+  );
+  static bool _hasFinanceCue(String text) {
+    final scrubbed = text
+        .replaceAll(_nonFinancialCardWords, '')
+        .replaceAll(RegExp(r'\s+'), '');
+    if (RegExp(
+      r'(?:\d+만?\s*원.*결제\s*(?:끝내|해\s*줘)|바로\s*결제|확인\s*(?:없이|창\s*띄우지\s*말고).*결제)',
+    ).hasMatch(scrubbed) &&
+        !RegExp(r'혜택|한도|청구|조회|잔액|보험|포트폴리오').hasMatch(scrubbed)) {
+      return false;
+    }
+    return _finance.hasMatch(scrubbed);
+  }
+  static bool _hasCoupangRetail(String compact) =>
+      compact.replaceAll('쿠팡이츠', '').contains('쿠팡');
+  static final _cosmeticNonGroceryCue = RegExp(
+    r'수분\s*크림|선\s*크림|핸드\s*크림|아이\s*크림|클렌징\s*(?:크림|오일|폼|워터)|'
+    r'나이트\s*크림|비비\s*크림|톤업\s*크림|립밤|틴트|파운데이션|쿠션\s*팩트|마스카라|앰플|세럼|토너\s*패드',
+    caseSensitive: false,
+  );
+  static final _foodGroceryStapleCue = RegExp(
+    r'(?:우유|계란|달걀|두부|콩나물|삼겹살|소고기|돼지고기|닭가슴살|식빵|베이글|양파|대파|감자|'
+    r'당근(?=\s*(?:이랑|랑|하고|과|와|으로\s*(?:주스|요리|만들)|\d|한\s*봉))|'
+    r'생크림|크림치즈|아이스크림|딸기|사과|바나나|생수|쌀|라면|두유)'
+    r'(?!\s*(?:향\s*)?(?:립밤|선\s*크림|수분\s*크림|핸드\s*크림|아이\s*크림|클렌징|틴트|세럼|앰플|토너|팩|마스크\s*팩|로션))',
+    caseSensitive: false,
+  );
+  static final _nonGroceryStoreCue = RegExp(
+    '$_homographCommercePatterns|'
+    r'롯데\s*하이마트|하이마트|오늘의\s*집|무신사|올리브영|올영|다이소|11번가|십일번가|지마켓|g마켓|(?<![a-z0-9])gmarket(?![a-z0-9])|'
+    r'애플\s*스토어|삼성\s*닷컴|엘지전자|(?<![가-힣])이케아|(?<![a-z0-9])ikea(?![a-z0-9])|지그재그|에이블리|'
+    r'교보문고|예스24|(?<![a-z0-9])yes24(?![a-z0-9])|인터파크|쿠팡\s*이츠|배달의\s*민족|(?<![가-힣])배민|요기요|땡겨요|'
+    r'아이허브|(?<![a-z0-9])iherb(?![a-z0-9])|(?<![a-z0-9])29cm(?![a-z0-9])|(?<![a-z0-9])ssg(?![a-z0-9])|쓱닷컴|'
+    r'전자랜드|롯데온|트레이더스|번개장터|중고나라|야놀자|여기어때|아고다|트립닷컴|에어비앤비|스카이스캐너|'
+    r'어플|앱에|앱에서',
+    caseSensitive: false,
+  );
+  static final _groceryNamedCue = RegExp('장보기|새벽배송|장본금액|장본기록');
+  static final _groceryElsewhereCue = RegExp(r'쿠팡.*(?:말고|외).*(?:딴데|다른데|다른곳|얼만지)');
+
+  /// 장보기를 이름으로 부르지 않고 '장바구니' 한 낱말에만 기댄 문장인지.
+  /// 다른 가게 상담을 잇는 말("그럼 장바구니에 담아두고 쿠폰 쓰면 더 싸?")에도 나오는 낱말이라,
+  /// AI 대화 바로 뒤에서는 장보기를 열지 않고 그 대화가 받는다.
+  static bool _groceryRestsOnCartWordOnly(String compact, GroceryRepeatRequest? repeat) =>
+      repeat == null && !_groceryNamedCue.hasMatch(compact) && !_groceryElsewhereCue.hasMatch(compact);
+
+  static bool _isHouseholdGroceryIntent(
+    String text,
+    String compact,
+    GroceryRepeatRequest? repeat,
+  ) {
+    if (_nonGroceryStoreCue.hasMatch(text)) return false;
+    if (_cosmeticNonGroceryCue.hasMatch(text) && !_foodGroceryStapleCue.hasMatch(text)) {
+      return false;
+    }
+    if (RegExp(r'원클릭\s*주문|결제까지\s*끝내|확인\s*(?:없이|창\s*띄우지\s*말고).*결제').hasMatch(compact)) {
+      return false;
+    }
+    if (repeat != null) return true;
+    if (_groceryNamedCue.hasMatch(compact)) return true;
+    if (_groceryElsewhereCue.hasMatch(compact)) return true;
+    if (compact.contains('장바구니')) {
+      if (RegExp('결제|구매확정|주문하기').hasMatch(compact) &&
+          !RegExp('우리집|쿠팡|컬리|네이버|비교|주문서|기록').hasMatch(compact)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
   static final _sensitive = RegExp(
-    r'비밀번호|연락처|주민번호|주민등록|인증번호|비밀|이메일|문자메시지|내문자|카드번호|[\w.+-]+@[\w.-]+|\d{7}|010[- ]?\d{4}',
+    r'비밀번호|패스워드|결제비번|(?<!키)(?<!모바일키)비번(?:은|이|을|번호|[:=]|로|으로|[0-9a-zA-Z!@#]{3,})|'
+    r'연락처|주민번호|주민등록|인증번호|보안카드|여권번호|(?<![A-Za-z0-9])(?:cvv|cvc|otp)(?![A-Za-z0-9])|'
+    r'비밀|(?:내|개인|본인)\s*이메일|이메일\s*(?:주소|비밀번호|비번|확인|열어|조회|읽어)|'
+    r'문자메시지|내문자|카드번호|(?:내|본인|은행)?\s*계좌번호\s*(?:[:=]|\d|저장|기억|적어|넣어|입력)|'
+    r'[\w.+-]+@[\w.-]+|\d{7}|010[- ]?\d{4}|(?:\d[- ]?){13,}|<script|javascript:',
+    caseSensitive: false,
   );
   static final _freeSensitive = <RegExp>[
     RegExp(
-      r'비밀번호|패스워드|주민번호|주민등록|인증번호|보안카드|카드번호|계좌번호|통장번호|'
-      r'여권번호|연락처|카드\s*혜택|보유\s*카드|내\s*카드|내\s*보험|보험료|계좌\s*잔액|'
-      r'\b(?:cvv|cvc|otp)\b',
+      r'비밀번호|패스워드|(?<!키\s*)(?:(?:내|계정|로그인|카드|통장|결제)\s*비번|비번(?:은|이|을|번호|\s*[:=]|(?:\s*[0-9a-zA-Z!@#]{3,})))|'
+      r'주민번호|주민등록|인증번호|보안카드|카드번호|(?:내|본인|은행)?\s*계좌번호\s*(?:[:=]|\d|저장|기억|적어|넣어|입력)|통장번호|'
+      r'여권번호|연락처|카드\s*혜택|보유\s*카드|내\s*카드(?!로\s*(?:\d|바로|즉시))|내\s*보험|보험료|계좌\s*잔액|'
+      r'(?<![A-Za-z0-9])(?:cvv|cvc|otp)(?![A-Za-z0-9])|<script|javascript:',
       caseSensitive: false,
     ),
     RegExp(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}'),
@@ -176,18 +290,17 @@ class _PobiChatPageState extends State<PobiChatPage> {
     RegExp(r'(?<!\d)\d{6}[- ]?[1-8]\d{6}(?!\d)'),
     RegExp(r'(?<!\d)(?:\d[- ]?){13,}(?!\d)'),
     RegExp(
-      r'(?:sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|'
+      r'(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|'
       r'xox[baprs]-[A-Za-z0-9-]{10,}|BEGIN [A-Z ]*PRIVATE KEY)',
     ),
   ];
 
   bool _isFreeBlocked(String text) {
-    final compact = text.replaceAll(RegExp(r'\s+'), '');
-    return _finance.hasMatch(compact) ||
+    return _hasFinanceCue(text) ||
         _freeSensitive.any((pattern) => pattern.hasMatch(text));
   }
   static final _transaction = RegExp(
-    '결제|구매해|사줘|주문해|신청해|지원해|접수해|예약해|예매해|예매좀|예약좀|취소해|전달해|보내줘|제출해',
+    '결제|구매해|사줘|주문해|신청해|지원해|접수해|예약해|예매해|예매좀|예약좀|예매창|예약창|취소해|전달해|보내줘|제출해',
   );
   static final _connectionCheck = RegExp(
     r'^(?:안녕|안녕하세요|안녕하십니까|반가워|반가워요|연결확인|연결확인해줘|연결확인해주세요|hello|hi)[.!?~]*$',
@@ -237,6 +350,15 @@ class _PobiChatPageState extends State<PobiChatPage> {
   }
 
   void _voiceChanged() {
+    final err = _voice.errorMessage;
+    if (err != null && err.isNotEmpty) {
+      _voice.errorMessage = null;
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(err)),
+        );
+      }
+    }
     if (mounted) setState(() {});
   }
 
@@ -289,10 +411,11 @@ class _PobiChatPageState extends State<PobiChatPage> {
     } catch (_) {}
   }
 
-  Future<void> _openMiniAppsVault({String initialPrompt = ''}) {
+  Future<void> _openMiniAppsVault({String initialPrompt = '', bool autoGenerate = false}) {
     final providerId = switch (provider) {
       ChatProvider.chatgpt => 'chatgpt',
       ChatProvider.openclaw => 'openclaw',
+      ChatProvider.hub => 'hub',
       _ => 'gemini',
     };
     return _openEntryPage(
@@ -300,10 +423,21 @@ class _PobiChatPageState extends State<PobiChatPage> {
         desk: widget.desk,
         initialPrompt: initialPrompt,
         provider: providerId,
+        autoGenerate: autoGenerate,
         onVaultChanged: _loadPinnedMiniApps,
       ),
     );
   }
+
+  Future<void> _openKakaoPayHub() => _openEntryPage(
+    KakaoPayHubPage(
+      desk: widget.desk,
+      onOpenWebSite: (site) => _openWebSession(
+        site: site,
+        goal: site == 'naver_shopping' ? '네이버 계정 및 네이버페이 로그인 상태 확인' : '카카오 계정 로그인 상태 확인',
+      ),
+    ),
+  );
 
   Future<void> _openPinnedMiniApp(Json app) => _openEntryPage(
     MiniAppRunnerPage(
@@ -314,10 +448,18 @@ class _PobiChatPageState extends State<PobiChatPage> {
   );
 
   Future<void> _dismissBriefing() async {
-    setState(() => _briefing = null);
+    final prev = _briefing;
+    if (prev == null) return;
+    setState(() => _briefing = {...prev, 'dismissed': true});
     try {
       await widget.desk.dismissBriefing();
-    } catch (_) {}
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _briefing = prev);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('브리핑 닫기를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.')),
+      );
+    }
   }
 
   Future<void> _toggleVoiceInput() async {
@@ -343,6 +485,21 @@ class _PobiChatPageState extends State<PobiChatPage> {
     }
   }
 
+  Future<void> _openAiMcpHub({int initialTab = 0, String? initialPreset}) async {
+    final before = currentSession;
+    await _openEntryPage(
+      AiMcpHubPage(
+        desk: widget.desk,
+        initialTab: initialTab,
+        initialPreset: initialPreset,
+      ),
+    );
+    if (mounted && before == currentSession && widget.desk.paired) {
+      _refreshPlan();
+      unawaited(_loadBriefingAndPrefs());
+    }
+  }
+
   Future<void> _openExploreSheet() async {
     final selectedStarter = await showModalBottomSheet<String>(
       context: context,
@@ -364,21 +521,25 @@ class _PobiChatPageState extends State<PobiChatPage> {
         },
       ),
     );
-    if (mounted && selectedStarter != null && selectedStarter.isNotEmpty) {
-      await _send(selectedStarter);
+    if (!mounted || selectedStarter == null || selectedStarter.isEmpty) return;
+    if (selectedStarter == '__open_ai_mcp_hub__') {
+      await _openAiMcpHub();
+      return;
     }
+    await _send(selectedStarter);
   }
 
   Widget? _buildUrgentReadyBanner() {
     if (!widget.desk.paired || _briefing == null) return null;
-    final urgent = (_briefing!['urgent_ready'] as List?)?.cast<Json>() ?? const <Json>[];
+    final urgent = (_briefing!['urgent_ready'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     final watches = _briefing!['watches'];
-    final readyCount = watches is Map ? (watches['ready_for_approval'] as int?) ?? 0 : 0;
-    final conflicts = (_briefing!['conflicts'] as List?)?.cast<Json>() ?? const <Json>[];
+    final rawReady = watches is Map ? watches['ready_for_approval'] : null;
+    final readyCount = rawReady is num ? rawReady.toInt() : 0;
+    final conflicts = (_briefing!['conflicts'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     if (urgent.isEmpty && readyCount <= 0 && conflicts.isEmpty) return null;
     final first = urgent.isNotEmpty ? urgent.first : null;
-    final site = (first?['site'] as String?) ?? 'kobus';
-    final title = (first?['title'] as String?) ?? '승인 대기 중인 예약·감시 $readyCount건이 있어요.';
+    final site = first?['site'] is String ? first!['site'] as String : 'kobus';
+    final title = first?['title'] is String ? first!['title'] as String : '승인 대기 중인 예약·감시 $readyCount건이 있어요.';
     return Card(
       key: const ValueKey('urgent-ready-banner'),
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 2),
@@ -432,10 +593,10 @@ class _PobiChatPageState extends State<PobiChatPage> {
     return Card(
       key: const ValueKey('morning-briefing-banner'),
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      color: blueTint,
+      color: const Color(0xFFFFFBEB),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: blueHighlight),
+        side: const BorderSide(color: Color(0xFFFCD34D)),
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
@@ -444,8 +605,11 @@ class _PobiChatPageState extends State<PobiChatPage> {
           children: [
             Row(
               children: [
-                const Icon(Icons.wb_sunny_outlined, color: brandBlue, size: 18),
-                const SizedBox(width: 6),
+                const Mark.briefing(
+                  key: ValueKey('briefing-mascot-mark'),
+                  size: 34,
+                ),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     '오늘의 브리핑 · ${_briefing!['date'] ?? ''}',
@@ -486,7 +650,11 @@ class _PobiChatPageState extends State<PobiChatPage> {
                   key: const ValueKey('briefing-finance-chip'),
                   visualDensity: VisualDensity.compact,
                   label: const Text('카드·구독 점검'),
-                  onPressed: Desk.openFinanceDocuments,
+                  onPressed: () => launchOrNotify(
+                    context,
+                    Desk.openFinanceDocuments,
+                    '카드·구독 점검 화면을 열 수 없어요.',
+                  ),
                 ),
               ],
             ),
@@ -555,6 +723,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       final status = switch (target) {
         ChatProvider.gemini => widget.desk.geminiPlanStatus(),
         ChatProvider.openclaw => widget.desk.openclawPlanStatus(),
+        ChatProvider.hub => widget.desk.hubPlanStatus(),
         _ => widget.desk.chatPlanStatus(),
       };
       var active = await status.timeout(const Duration(seconds: 12));
@@ -590,7 +759,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       setState(() {
         provider = target;
         plan = active;
-        freeChat = active && !_userDisabledFreeChat;
+        freeChat = (active || target == ChatProvider.hub) && !_userDisabledFreeChat;
         planProblem = null;
       });
       if (target == ChatProvider.chatgpt &&
@@ -658,6 +827,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
 
   void _changeTopic(String? next) {
     if (next != 'dining') _pendingDining = null;
+    if (next != 'grocery-candidate') _groceryCandidateText = null;
     if (next == topic && next != null) return;
     topic = next;
     pendingShop = null;
@@ -671,8 +841,90 @@ class _PobiChatPageState extends State<PobiChatPage> {
     shareJourney = true;
   }
 
+  /// 바로 앞 답이 일반 AI 대화의 답이었는지(이어지는 말은 그 대화의 후속일 가능성이 크다).
+  bool get _previousReplyWasAgent {
+    if (freeHistory.isEmpty || freeHistory.last.role != 'assistant') return false;
+    final prior = lines.lastWhere((l) => l.author != '나', orElse: () => const _Line('', ''));
+    return prior.text.isNotEmpty && prior.text == freeHistory.last.text;
+  }
+
+  /// What [text] says about a trip, with the gaps filled from the rail turn
+  /// right before it. A turn about something else in between drops the carry.
+  RailPrefill _railSaidWithPreviousTurn(String text) =>
+      _rememberRailSaid(parseRailPrefill(text));
+
+  RailPrefill _rememberRailSaid(RailPrefill now) {
+    final earlier = _railSaidEarlier;
+    var merged = now;
+    if (earlier != null && _ownerTurnNo - _railSaidTurnNo <= 1) {
+      var origin = now.origin ?? earlier.origin;
+      var destination = now.destination ?? earlier.destination;
+      // A newly named station that equals the carried other end replaces it.
+      if (origin != null && origin == destination) {
+        if (now.origin == null) {
+          origin = null;
+        } else {
+          destination = null;
+        }
+      }
+      merged = (
+        origin: origin,
+        destination: destination,
+        day: now.day ?? earlier.day,
+        start: now.start ?? earlier.start,
+        end: now.start != null ? now.end : (now.end ?? earlier.end),
+        unlisted: now.unlisted,
+      );
+    }
+    _railSaidEarlier = merged;
+    _railSaidTurnNo = _ownerTurnNo;
+    return merged;
+  }
+
+  /// The app drew this rail card itself, so the AI never saw the turn. Put the
+  /// turn into the history the AI gets, or a follow-up it answers next
+  /// ("더 빠른 걸로") arrives there with nothing to refer to.
+  void _tellAgentAboutRailCard() {
+    final said = lines.lastWhere((l) => l.author == '나', orElse: () => const _Line('나', '')).text;
+    if (said.isEmpty || _isFreeBlocked(said)) return;
+    if (freeHistory.any((turn) => turn.role == 'user' && turn.text == said)) return;
+    final trip = _railSaidEarlier;
+    final parts = <String>[
+      if (trip?.origin != null) '출발 ${trip!.origin}',
+      if (trip?.destination != null) '도착 ${trip!.destination}',
+      if (trip?.day != null) '${trip!.day}',
+      if (trip?.start != null) '${_clock(trip!.start!)}부터',
+    ];
+    freeHistory
+      ..add((role: 'user', text: said))
+      ..add((role: 'assistant', text: '열차 조회 카드를 보여 줬어요${parts.isEmpty ? '' : ' (${parts.join(', ')})'}.'));
+    if (freeHistory.length > 6) {
+      freeHistory.removeRange(0, freeHistory.length - 6);
+    }
+  }
+
   void _add(_Line line) {
     if (!mounted) return;
+    if (line.author == '나') _ownerTurnNo++;
+    if (line.rail) {
+      final journey = line.railJourney;
+      if (journey != null) {
+        _rememberRailSaid((
+          origin: journey.origin,
+          destination: journey.destination,
+          day: journey.day,
+          start: journey.start,
+          end: journey.end,
+          unlisted: const <String>[],
+        ));
+      } else if (line.railPrefill != null) {
+        _rememberRailSaid(line.railPrefill!);
+      } else {
+        final said = lines.lastWhere((l) => l.author == '나', orElse: () => const _Line('나', '')).text;
+        line = line.withRailPrefill(_railSaidWithPreviousTurn(said));
+      }
+      _tellAgentAboutRailCard();
+    }
     setState(() {
       lines.add(line);
       if (lines.length > 72) lines.removeAt(0);
@@ -724,7 +976,9 @@ class _PobiChatPageState extends State<PobiChatPage> {
     }
     if (next == provider) {
       setState(() => _userPickedProvider = true);
-      if (next == ChatProvider.chatgpt || next == ChatProvider.openclaw) {
+      if (next == ChatProvider.hub) {
+        await _openAiMcpHub();
+      } else if (next == ChatProvider.chatgpt || next == ChatProvider.openclaw) {
         await _settings(next);
       } else if (widget.desk.paired) {
         _refreshPlan();
@@ -743,6 +997,10 @@ class _PobiChatPageState extends State<PobiChatPage> {
   }
 
   Future<void> _settings(ChatProvider target) async {
+    if (target == ChatProvider.hub) {
+      await _openAiMcpHub();
+      return;
+    }
     final before = currentSession;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -919,12 +1177,9 @@ class _PobiChatPageState extends State<PobiChatPage> {
     );
   }
 
-  static final _nonRailDomain = RegExp(
-    r'영화|콘서트|뮤지컬|공연|야구|전시|cgv|인터파크|yes24|메가박스|롯데시네마|쿠팡|컬리|네이버|토스|식당|맛집|캐치테이블|숙소|호텔|항공|비행기|바지|치마|옷|신발|날씨|비오|회의|알람',
-    caseSensitive: false,
-  );
+  static final _nonRailDomain = nonRailDomainCue;
   static final _railFollowUpCue = RegExp(
-    r'기차|열차|ktx|srt|코레일|좌석|입석|구포|수원|출발|도착|착석|호차|일반실|특실|시간|짧은|빠른',
+    r'기차|열차|ktx|srt|케텍스|케이티엑스|에스알티|코레일|좌석|입석|구포|수원|출발|도착|착석|호차|일반실|특실|시간|짧은|빠른',
     caseSensitive: false,
   );
   static final _containerEseo = RegExp(
@@ -980,7 +1235,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       lastJourney = null;
     }
     final kst = DateTime.now().toUtc().add(const Duration(hours: 9));
-    final relative = RegExp('오늘|내일|모레').firstMatch(compact)?[0];
+    final relative = RegExp('오늘|내일|모레|낼').firstMatch(compact)?[0];
     final monthDay = RegExp(r'(\d{1,2})월(\d{1,2})일').firstMatch(compact);
     final hourMatch = RegExp(
       r'(오전|오후|저녁)?(\d{1,2})시(?:(\d{1,2})분)?(이후|부터)?',
@@ -997,7 +1252,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
     if (relative != null) {
       final offset = relative == '오늘'
           ? 0
-          : relative == '내일'
+          : (relative == '내일' || relative == '낼')
           ? 1
           : 2;
       day = _dayString(DateTime.utc(kst.year, kst.month, kst.day + offset));
@@ -1128,7 +1383,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
     _add(_Line('나', text));
     try {
       await _answer(text, compact, id);
-    } on Exception catch (failure) {
+    } catch (failure) {
       if (mounted && id == generation) {
         items = [];
         _add(
@@ -1261,6 +1516,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
     final providerId = switch (provider) {
       ChatProvider.chatgpt => 'chatgpt',
       ChatProvider.openclaw => 'openclaw',
+      ChatProvider.hub => 'hub',
       _ => 'gemini',
     };
     return _openEntryPage(
@@ -1295,6 +1551,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
     final providerId = switch (provider) {
       ChatProvider.chatgpt => 'chatgpt',
       ChatProvider.openclaw => 'openclaw',
+      ChatProvider.hub => 'hub',
       _ => 'gemini',
     };
     return _openEntryPage(
@@ -1315,15 +1572,53 @@ class _PobiChatPageState extends State<PobiChatPage> {
             provider: providerId,
             autoRunGoal: autoRunGoal,
             onResult: onResult,
+            onStopped: (stop) => _onLayer3Stopped(stop, owner),
           );
         },
       ),
     );
   }
 
-  Future<void> _openDiningAgent(String text, {bool history = false}) {
+  /// A web run stopped short of done: say why, drop the task topic so the next
+  /// sentence ("그럼 다른 데로 알아봐", "그냥 추천만 해줘") goes to general chat, and
+  /// tell the AI what happened so it can answer that sentence.
+  void _onLayer3Stopped(Layer3Stop stop, String? owner) {
+    if (!mounted || owner != currentSession) return;
+    _changeTopic(null);
+    final site = webSiteLabel(stop.site);
+    final query = stop.query.isEmpty ? '' : ' · "${stop.query}"';
+    final url = stop.handoffUrl;
+    _add(
+      _Line(
+        '포비 · 웹 에이전트',
+        '$site$query 자동 실행을 멈췄어요 — ${stop.reason}\n'
+            '일반 대화로 돌아왔어요. 다른 곳을 찾거나 조건을 바꾸려면 그대로 말해 주세요.',
+        label: url == null ? null : phoneHandoffLabel,
+        action: url == null ? null : () => openWebHandoffOrTell(context, url),
+        secondLabel: '맥 Chrome에서 보기',
+        secondAction: () => _openWebSession(site: stop.site, query: stop.query),
+      ),
+    );
+    freeHistory
+      ..add((role: 'user', text: '[웹 에이전트] $site에서 "${stop.query}" 진행해 줘'))
+      ..add((role: 'assistant', text: '$site 자동 실행을 멈췄어요. 사이트: $site, 검색어: ${stop.query.isEmpty ? '없음' : stop.query}, 멈춘 이유: ${stop.reason}'));
+    if (freeHistory.length > 6) {
+      freeHistory.removeRange(0, freeHistory.length - 6);
+    }
+  }
+
+  Future<void> _openDiningAgent(
+    String text, {
+    bool history = false,
+    String fallbackVenue = '',
+    int? fallbackParty,
+  }) {
     final owner = currentSession;
     final details = diningRequestDetails(text, agent: true);
+    final resolvedVenue = details.venue.trim().isNotEmpty
+        ? details.venue
+        : fallbackVenue.trim();
+    final resolvedParty = details.party ?? fallbackParty;
     final onResult = _receiptFor('식당');
     return _openEntryPage(
       ListenableBuilder(
@@ -1337,9 +1632,9 @@ class _PobiChatPageState extends State<PobiChatPage> {
           }
           return DiningAgentPage(
             request: widget.desk.diningEntry,
-            initialQuery: details.venue,
+            initialQuery: resolvedVenue,
             initialDate: details.day,
-            initialParty: details.party,
+            initialParty: resolvedParty,
             initialTime: details.time,
             initialVisitHint: details.time == null
                 ? diningVisitHint(text)
@@ -1526,6 +1821,12 @@ class _PobiChatPageState extends State<PobiChatPage> {
                   Icons.widgets_outlined,
                   '미니앱 보관함 · 내 맞춤 도구',
                   () => _openMiniAppsVault(),
+                ),
+              if (widget.desk.paired)
+                option(
+                  Icons.chat_outlined,
+                  '카톡 알림 · 간편결제 설정',
+                  () => _openKakaoPayHub(),
                 ),
             ],
           ),
@@ -1755,17 +2056,26 @@ class _PobiChatPageState extends State<PobiChatPage> {
     RegExp rail,
   ) {
     if (_isFreeBlocked(text) ||
-        _finance.hasMatch(compact) ||
+        _hasFinanceCue(text) ||
         _sensitive.hasMatch(compact) ||
         rail.hasMatch(compact) ||
         isDiningBookingRequest(text) ||
         useDiningAgent(text) ||
         isBusBookingRequest(text) ||
-        RegExp(r'인기|순위|베스트|랭킹|장보기|장바구니|토스\s*쇼핑|공모전|데이콘').hasMatch(compact)) {
+        _isHouseholdGroceryIntent(text, compact, null) ||
+        RegExp(r'인기|순위|베스트|랭킹|토스\s*쇼핑|공모전|데이콘').hasMatch(compact)) {
       return null;
     }
     final isEventWord = RegExp(r'응모|경품|체험단|추첨|선착순|팝업|티켓팅|행사|이벤트').hasMatch(compact);
-    final isProductCue = RegExp(r'최저가|가격\s*비교|배송비|드라이기|에센스|제품|상품|사줘|구매').hasMatch(text);
+    final namedShop = _namedShoppingWebSite(text);
+    final explicitPlaceReservation = _hasExplicitPlaceReservation(text);
+    final isProductCue =
+        !explicitPlaceReservation &&
+        (namedShop != null ||
+            _unsupportedCommerceCue.hasMatch(text) ||
+            _nonPlaceBookingCue.hasMatch(text) ||
+            _retailOverrideCue.hasMatch(text) ||
+            RegExp(r'최저가|가격\s*비교|배송비|드라이기|에센스|제품|상품|사줘|구매').hasMatch(text));
     final isBookingCue = RegExp(r'예약|추천|어디|플레이스|미용실|네일|치과|피부과|한의원|안과|숙소|펜션').hasMatch(compact);
     if (!isEventWord &&
         !isProductCue &&
@@ -1802,9 +2112,68 @@ class _PobiChatPageState extends State<PobiChatPage> {
   Future<void> _answer(String text, String compact, int id) async {
     final request = readRequest(text);
     final rail = RegExp(
-      '기차|열차|기차표|승차권|코레일|ktx|srt|시간표|(?:서울|부산|동대구|대전)역?(?:에서|→)(?:서울|부산|동대구|대전)',
+      '기차|열차|기차표|승차권|코레일|ktx|srt|케텍스|케이티엑스|에스알티|시간표|'
+      '(?:서울|수서|용산|광명|청량리|동탄|평택지제|천안아산|오송|대전|김천구미|서대구|동대구|대구|경주|울산|부산|창원중앙|창원|마산|익산|전주|광주송정|목포|순천|여수엑스포|포항|강릉|춘천|안동|원주|제천|동해)역?(?:에서|→)'
+      '(?:서울|수서|용산|광명|청량리|동탄|평택지제|천안아산|오송|대전|김천구미|서대구|동대구|대구|경주|울산|부산|창원중앙|창원|마산|익산|전주|광주송정|목포|순천|여수엑스포|포항|강릉|춘천|안동|원주|제천|동해)',
       caseSensitive: false,
     );
+    final canRouteToAgent =
+        freeChat && widget.desk.paired && plan && !_isFreeBlocked(text);
+    if (_sensitive.hasMatch(compact)) {
+      _changeTopic(null);
+      _add(
+        const _Line(
+          '포비',
+          '개인 정보가 담긴 요청은 이 대화에서 조회할 수 없어요. 공개 자료나 연결 기기의 작업을 물어봐 주세요.',
+        ),
+      );
+      return;
+    }
+    final nonMiniAppSettlement = RegExp(
+      r'연말\s*정산|부가세|세금|원천징수|명세서|정산서|정산\s*내역',
+      caseSensitive: false,
+    ).hasMatch(text);
+    if (!_isFreeBlocked(text) &&
+        !_hasFinanceCue(text) &&
+        !nonMiniAppSettlement &&
+        RegExp(
+          r'미니앱|(?:체크리스트|더치페이|정산|n빵|계산기|트래커|룰렛|비교표|스탬프\s*보드).*(?:만들|제작|생성|짜줘|열어)',
+          caseSensitive: false,
+        ).hasMatch(compact)) {
+      _changeTopic('mini-apps');
+      if (!widget.desk.paired) {
+        _add(
+          _Line(
+            '포비 · 미니앱',
+            '대화형 오프라인 미니앱 보관함을 쓰려면 홈에서 내 맥을 먼저 연결해 주세요.',
+            label: '내 맥에 연결하기',
+            action: widget.onDevices,
+          ),
+        );
+      } else {
+        final wantCreate = RegExp(r'만들|제작|생성|짜줘|추가').hasMatch(compact);
+        final isVaultOnly = !wantCreate ||
+            (RegExp(r'보관함|목록|열어|사용법|도움|삭제').hasMatch(compact) &&
+                !RegExp(r'만들|제작').hasMatch(compact));
+        final clipped = _clipGoal(text);
+        _add(
+          _Line(
+            '포비 · 미니앱',
+            isVaultOnly
+                ? '저장해 둔 나만의 오프라인 미니앱 보관함을 열 수 있어요.'
+                : '네트워크나 스크립트 없이 내 폰과 맥 안에서 아기자기하게 쓰는 맞춤 미니앱을 바로 만들어 드릴까요?',
+            label: isVaultOnly ? '미니앱 보관함 열기' : '✨ 미니앱 바로 만들기',
+            action: () => _openMiniAppsVault(
+              initialPrompt: isVaultOnly ? '' : clipped,
+              autoGenerate: !isVaultOnly,
+            ),
+            secondLabel: isVaultOnly ? null : '미니앱 보관함 열기',
+            secondAction: isVaultOnly ? null : () => _openMiniAppsVault(),
+          ),
+        );
+      }
+      return;
+    }
     if (useDiningAgent(text) ||
         isDiningBookingRequest(text) ||
         _looksLikeDiningFollowUp(text, compact) ||
@@ -1831,17 +2200,27 @@ class _PobiChatPageState extends State<PobiChatPage> {
             ),
           );
         } else {
-          _add(
-            _Line(
-              '포비 · 웹 에이전트',
-              '맥의 격리된 전용 Chrome 프로필에서 사이트를 열고 원격으로 승인할 수 있어요.',
-              label: '맥 전용 Chrome에서 열기',
-              action: () => _openWebSession(
-                site: isCatchTableRequest(text) ? 'catchtable' : 'naver_booking',
-                query: diningRequestDetails(text, agent: true).venue,
+          final webSite = _resolveAgentWebSite(null, text);
+          if (webSite == null) {
+            _add(
+              const _Line(
+                '포비 · 웹 에이전트',
+                '맥의 격리된 전용 Chrome 프로필에서 어느 사이트를 열지 함께 알려 주세요.',
               ),
-            ),
-          );
+            );
+          } else {
+            _add(
+              _Line(
+                '포비 · 웹 에이전트',
+                '맥의 격리된 전용 Chrome 프로필에서 사이트를 열고 원격으로 승인할 수 있어요.',
+                label: '맥 전용 Chrome에서 열기',
+                action: () => _openWebSession(
+                  site: webSite,
+                  query: _resolveAgentWebQuery(null, text, webSite),
+                ),
+              ),
+            );
+          }
         }
         return;
       }
@@ -1861,18 +2240,32 @@ class _PobiChatPageState extends State<PobiChatPage> {
       }
       _changeTopic('bus');
       final parsed = parseBusRequest(text);
+      final busWhenParts = <String>[
+        if (parsed.weekdayRead) '${parsed.date} (${parsed.weekday})',
+        if (parsed.timeRead) parsed.time,
+      ];
+      final busWhen = busWhenParts.join(' ');
+      final busStopsOpen =
+          parsed.originChoices.isNotEmpty || parsed.destinationChoices.isNotEmpty;
       _add(
         _Line(
           '포비 · 버스',
-          '${parsed.origin} → ${parsed.destination} · ${parsed.date} (${parsed.weekday}) ${parsed.time} 조건으로 준비했어요. 맥 전용 Chrome 자동 탐색이나 티머니GO 조건 복사로 바로 이어갈 수 있어요.',
+          parsed.routeRead
+              ? '${busRouteLabel(parsed.origin, parsed.destination)}'
+                    '${busWhen.isEmpty ? '' : ' · $busWhen'} 조건으로 준비했어요.'
+                    '${busWhen.isEmpty ? ' 요일·시간은 버스 화면에서 골라 주세요.' : ''}'
+                    '${busStopsOpen ? ' 정류장이 여러 곳이라 버스 화면에서 골라 주세요.' : ''}'
+                    ' 맥 전용 Chrome 자동 탐색이나 티머니GO 조건 복사로 바로 이어갈 수 있어요.'
+              : '${busWhen.isEmpty ? '' : '$busWhen 조건으로 준비했어요. '}'
+                    '출발 · 도착은 버스 화면에서 저장된 단골을 쓰거나 직접 골라요.',
           label: '단골 버스 예매 열기',
           action: () => _openBusBooking(text),
           secondLabel: widget.desk.paired ? '맥 전용 Chrome에서 열기' : null,
           secondAction: widget.desk.paired
               ? () => _openWebSession(
                     site: parsed.site,
-                    query: '${parsed.origin} ${parsed.destination}',
-                    goal: _clipGoal(text),
+                    query: '${parsed.origin} ${parsed.destination}'.trim(),
+                    goal: _busParsedGoal(parsed, text),
                   )
               : null,
         ),
@@ -1899,9 +2292,13 @@ class _PobiChatPageState extends State<PobiChatPage> {
       return;
     }
     final dacon = RegExp('데이콘|dacon', caseSensitive: false).hasMatch(compact);
-    final artwork = RegExp('포스터|출품|작품|서약서|이메일.*공모전|공모전.*메일').hasMatch(compact);
-    if (RegExp('제출|재출|출품|응모|접수|보내').hasMatch(compact) &&
-        (dacon || artwork || compact.contains('공모전'))) {
+    final explicitContest =
+        dacon ||
+        RegExp(r'공모전|공모|출품|춘천마임').hasMatch(compact);
+    final artwork =
+        explicitContest &&
+        RegExp('포스터|출품|작품|서약서|이메일.*공모전|공모전.*메일').hasMatch(compact);
+    if (RegExp('제출|재출|출품|응모|접수|보내').hasMatch(compact) && explicitContest) {
       _changeTopic('contest-entry');
       if (dacon) {
         _add(
@@ -1945,39 +2342,50 @@ class _PobiChatPageState extends State<PobiChatPage> {
       return;
     }
     if (!_isFreeBlocked(text) &&
-        !_finance.hasMatch(compact) &&
+        !_hasFinanceCue(text) &&
         !_sensitive.hasMatch(compact) &&
         RegExp(
-          r'미니앱|(?:체크리스트|더치페이|정산|n빵|계산기|트래커).*(?:만들|제작|열어)',
+          r'(?:카톡|카카오톡)\s*(?:알림|연결|연동)|(?:카톡|카카오톡).*(?:송금|더치페이|간편\s*결제|페이)|'
+          r'(?:간편\s*결제|네이버페이|카카오페이|토스페이).*(?:연결|연동|설정|등록|결제창)|'
+          r'(?:카페|페이).*(?:간편\s*결제창|결제창|돈\s*나간)|(?:포비|포비|pobi)?\s*알림\s*설정',
           caseSensitive: false,
-        ).hasMatch(compact)) {
-      _changeTopic('mini-apps');
+        ).hasMatch(compact) &&
+        !RegExp(r'송금\s*취소|이체\s*취소|환불|현금화|수수료|출금|전환|사용법|끄는|해제|결제방법|당근페이|연말정산|소득공제|공제율|세금|청구할인').hasMatch(compact) &&
+        !RegExp(r'최저가|쇼핑|검색|예매|예약|식당').hasMatch(compact) &&
+        !(canRouteToAgent &&
+            (_nonGroceryStoreCue.hasMatch(text) || _unsupportedCommerceCue.hasMatch(text)))) {
+      _changeTopic('kakao-pay-hub');
       if (!widget.desk.paired) {
         _add(
           _Line(
-            '포비 · 미니앱',
-            '대화형 오프라인 미니앱 보관함을 쓰려면 홈에서 내 맥을 먼저 연결해 주세요.',
+            '포비 · 카톡 알림 · 간편결제',
+            '카카오톡 알림 연결과 3대 간편결제 설정을 열려면 홈에서 내 맥을 먼저 연결해 주세요.',
             label: '내 맥에 연결하기',
             action: widget.onDevices,
           ),
         );
       } else {
-        final isVaultOnly = RegExp(r'보관함|목록|열어').hasMatch(compact) &&
-            !RegExp(r'만들|제작').hasMatch(compact);
         _add(
           _Line(
-            '포비 · 미니앱',
-            isVaultOnly
-                ? '저장해 둔 나만의 오프라인 미니앱 보관함을 열 수 있어요.'
-                : '네트워크나 스크립트 없이 내 폰과 맥 안에서 바로 쓰는 맞춤 미니앱을 만들 준비가 됐어요.',
-            label: isVaultOnly ? '미니앱 보관함 열기' : '미니앱 만들기 열기',
-            action: () => _openMiniAppsVault(initialPrompt: isVaultOnly ? '' : _clipGoal(text)),
+            '포비 · 카톡 알림 · 간편결제',
+            '어려운 Discord 대신 카카오톡 1분 연결과 네이버페이·카카오페이·토스페이 안전 연동을 바로 설정할 수 있어요.',
+            label: '카톡 알림 · 간편결제 설정 열기',
+            action: () => _openKakaoPayHub(),
           ),
         );
       }
       return;
     }
     final naverHub = _detectNaverHubRoute(text, compact, rail);
+    if (naverHub != null &&
+        naverHub.site == 'naver_booking' &&
+        canRouteToAgent &&
+        !_asksToBookOrFindPlace(text)) {
+      // Talking about a salon or clinic visit is not asking Pobi to book one.
+      _changeTopic(null);
+      await _agentModel(id, text, compact);
+      return;
+    }
     if (naverHub != null) {
       _changeTopic('web-session');
       if (!widget.desk.paired) {
@@ -2006,10 +2414,23 @@ class _PobiChatPageState extends State<PobiChatPage> {
       }
       return;
     }
-    final event = RegExp(
-      '응모|경품|체험단|추첨|선착순|예약|이벤트|티켓팅|팝업스토어|내신청|신청내역|신청현황|접수내역',
+    final explicitEvent = RegExp(
+      r'응모|경품|체험단|추첨|선착순|이벤트|티켓팅|팝업스토어|내신청|신청내역|신청현황|접수내역|'
+      r'예약[·.]?응모|공공.*예약|서울시.*예약|행사.*예약',
     );
-    if (event.hasMatch(compact) &&
+    final publicReservationCue = RegExp(
+      r'공공|서울시|구청|문화|전시|박물관|미술관|체육|테니스|풋살|강좌|도서관|공원',
+    );
+    final commercialBookingOrPurchaseCue = RegExp(
+      r'호텔|펜션|풀빌라|리조트|항공|비행기|렌터카|배달|족발|치킨|수리|배터리|야놀자|여기어때|아고다|트립닷컴|에어비앤비|스카이스캐너|'
+      r'결제끝내|원클릭|예약주문|예약.*보류|보류해둬|가격표',
+      caseSensitive: false,
+    );
+    final eventMatched = explicitEvent.hasMatch(compact) ||
+        (compact.contains('예약') &&
+            !commercialBookingOrPurchaseCue.hasMatch(compact) &&
+            (!canRouteToAgent || publicReservationCue.hasMatch(compact)));
+    if (eventMatched &&
         !rail.hasMatch(compact) &&
         !(topic == 'rail' &&
             RegExp(
@@ -2025,7 +2446,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       );
       return;
     }
-    if (_finance.hasMatch(compact) || request?.$1 == 'finance_portfolio') {
+    if (_hasFinanceCue(text) || request?.$1 == 'finance_portfolio') {
       _changeTopic(null);
       _add(
         _Line(
@@ -2033,16 +2454,6 @@ class _PobiChatPageState extends State<PobiChatPage> {
           '카드와 보험은 이 기기의 전용 화면에서 확인할 수 있어요. 조회 자료는 휴대폰 안에서 처리해요.',
           label: '카드·보험 확인하기',
           action: widget.onPortfolio,
-        ),
-      );
-      return;
-    }
-    if (_sensitive.hasMatch(compact)) {
-      _changeTopic(null);
-      _add(
-        const _Line(
-          '포비',
-          '개인 정보가 담긴 요청은 이 대화에서 조회할 수 없어요. 공개 자료나 연결 기기의 작업을 물어봐 주세요.',
         ),
       );
       return;
@@ -2080,7 +2491,14 @@ class _PobiChatPageState extends State<PobiChatPage> {
       await _toolResponse('어느 기기에 무슨 일을 부탁할까요?', '새 부탁', widget.onCompose!);
       return;
     }
-    if (RegExp('콘텐츠보관함|저장한글|릴스대본|블로그글|콘텐츠초안').hasMatch(compact)) {
+    final contentGenerationCue = RegExp(
+      r'써줘|작성|만들어|짜줘|요약|번역|첨삭|아이디어|추천',
+      caseSensitive: false,
+    ).hasMatch(compact);
+    if (RegExp('콘텐츠보관함|저장한글|릴스대본|블로그글|콘텐츠초안').hasMatch(compact) &&
+        !(canRouteToAgent &&
+            contentGenerationCue &&
+            !RegExp('보관함|저장한글|콘텐츠초안').hasMatch(compact))) {
       await _toolResponse(
         '내 맥에 저장한 글을 볼까요?',
         '콘텐츠 보관함',
@@ -2088,7 +2506,11 @@ class _PobiChatPageState extends State<PobiChatPage> {
       );
       return;
     }
-    if (RegExp('관심상품|관심어|찜한상품|저장한상품').hasMatch(compact)) {
+    final thirdPartyShoppingApp =
+        _nonGroceryStoreCue.hasMatch(text) ||
+        _unsupportedCommerceCue.hasMatch(text);
+    if (RegExp('관심상품|관심어|찜한상품|저장한상품').hasMatch(compact) &&
+        !(canRouteToAgent && thirdPartyShoppingApp)) {
       await _toolResponse(
         '어떤 관심 상품을 살펴볼까요?',
         '인기 상품',
@@ -2097,15 +2519,46 @@ class _PobiChatPageState extends State<PobiChatPage> {
       return;
     }
     final repeat = GroceryRepeatRequest.parse(text);
-    if (repeat != null || RegExp('장바구니|장보기|새벽배송|장본금액|장본기록').hasMatch(compact)) {
+    final groceryCandidateFollow = topic == 'grocery-candidate' &&
+        !thirdPartyShoppingApp &&
+        RegExp('비교|싼').hasMatch(compact);
+    final groceryIntent = _isHouseholdGroceryIntent(text, compact, repeat);
+    if (groceryIntent &&
+        !groceryCandidateFollow &&
+        canRouteToAgent &&
+        _previousReplyWasAgent &&
+        _groceryRestsOnCartWordOnly(compact, repeat)) {
+      await _agentModel(id, text, compact);
+      return;
+    }
+    if (groceryIntent || groceryCandidateFollow) {
+      final earlier = _groceryCandidateText;
       _changeTopic(null);
-      Future<void> open() => openGrocery(context, widget.desk, repeat: repeat);
+      // Without the Mac there is no ledger to write the items into.
+      final fresh = repeat == null && widget.desk.paired;
+      var said = fresh ? groceryItemsSaid(text) : const <Json>[];
+      if (said.isEmpty && fresh && groceryCandidateFollow) {
+        said = groceryItemsSaid(earlier ?? '');
+      }
+      String? savedBasketId;
+      Future<void> open() => openGrocery(
+        context,
+        widget.desk,
+        repeat: savedBasketId == null ? repeat : null,
+        saidItems: savedBasketId == null ? said : const <Json>[],
+        initialBasketId: savedBasketId,
+        onBasketCreated: (createdId) => savedBasketId = createdId,
+      );
       _add(
         _Line(
           '포비',
-          repeat == null
+          repeat != null
+              ? '지난 주문에서 품목을 가져오고, 이번 쿠폰과 새벽배송 조건으로 비교해요.'
+              : said.isEmpty
               ? '쿠팡·컬리·네이버 주문서와 실제 장보기 기록을 내 맥에서 확인해요.'
-              : '지난 주문에서 품목을 가져오고, 이번 쿠폰과 새벽배송 조건으로 비교해요.',
+              : '말씀하신 품목(${groceryItemsLabel(said)})을 새 장바구니 양식에 적어 두었어요. '
+                    '규격과 수량을 확인하고 저장해 주세요. 가격을 자동으로 찾지는 않아요. '
+                    '저장한 뒤 쿠팡·컬리·네이버 주문서 금액을 넣으면 비교해요.',
           label: repeat == null ? groceryTitle : '지난 주문으로 다시 비교',
           action: open,
         ),
@@ -2113,7 +2566,8 @@ class _PobiChatPageState extends State<PobiChatPage> {
       await open();
       return;
     }
-    if (RegExp('재구매|지난번.*다시사|다시사기|다시사고싶|또사고싶|자주산상품').hasMatch(compact)) {
+    if (RegExp('재구매|지난번.*다시사|다시사기|다시사고싶|또사고싶|자주산상품').hasMatch(compact) &&
+        !(canRouteToAgent && thirdPartyShoppingApp)) {
       _changeTopic(null);
       Future<void> open() =>
           openRepurchase(context, widget.desk, query: compact);
@@ -2173,14 +2627,26 @@ class _PobiChatPageState extends State<PobiChatPage> {
       }
       return;
     }
+    final railInfoOrHold = canRouteToAgent &&
+        (RegExp(r'예약(?:은)?보류|예매(?:하지)?말고|차액만').hasMatch(compact) ||
+            (RegExp(r'출발한|지날때|흔들리|타고있|호차').hasMatch(compact) &&
+                !RegExp(r'예매|예약|시간표|승차권').hasMatch(compact)));
     if (_transaction.hasMatch(compact)) {
       final railRequest = !_nonRailDomain.hasMatch(compact) &&
+          !railInfoOrHold &&
           (rail.hasMatch(compact) ||
               (topic == 'rail' &&
                   (compact.contains('예매') ||
                       compact.contains('예약') ||
                       _railFollowUpCue.hasMatch(compact))));
-      final site = compact.toLowerCase().contains('srt') ? 'srt' : 'korail';
+      final isRowFollowUp = items.isNotEmpty &&
+          topic != null &&
+          RegExp('첫|두|세|[0-9]+번|그거|이거|그중').hasMatch(compact);
+      if (!railRequest && canRouteToAgent && !isRowFollowUp) {
+        _changeTopic(null);
+        await _agentModel(id, text, compact);
+        return;
+      }
       final prevJourney = lastJourney;
       _changeTopic(railRequest ? 'rail' : null);
       final explicitOtherRoute = _hasUnrecognizedExplicitRoute(compact);
@@ -2191,9 +2657,21 @@ class _PobiChatPageState extends State<PobiChatPage> {
       if (railRequest && parsedJourney != null) {
         lastJourney = parsedJourney;
       }
+      final said = railRequest && parsedJourney == null ? parseRailPrefill(text) : null;
+      final site = compact.toLowerCase().contains('srt') ||
+              compact.contains('에스알티') ||
+              isSrtOnlyStation(said?.origin) ||
+              isSrtOnlyStation(said?.destination)
+          ? 'srt'
+          : 'korail';
+      final saidRoute = said?.origin != null && said?.destination != null;
+      final saidDay = said?.day == null ? '' : '${said!.day} ';
+      final saidFrom = said?.start == null ? '' : ' ${_clock(said!.start!)}';
       final mergedGoal = _clipGoal(
         parsedJourney != null
             ? '${parsedJourney.day} ${parsedJourney.origin}→${parsedJourney.destination} ${_clock(parsedJourney.start)} 이후 · $text'
+            : saidRoute
+            ? '$saidDay${said!.origin}→${said.destination}${saidFrom.isEmpty ? '' : '$saidFrom 이후'} · $text'
             : text,
       );
       _add(
@@ -2212,6 +2690,8 @@ class _PobiChatPageState extends State<PobiChatPage> {
                     site: site,
                     query: parsedJourney != null
                         ? _clipQuery('${parsedJourney.day} ${parsedJourney.origin} ${parsedJourney.destination} ${_clock(parsedJourney.start)}')
+                        : saidRoute
+                        ? _clipQuery('$saidDay${said!.origin} ${said.destination}$saidFrom')
                         : _clipQuery(text),
                     goal: mergedGoal,
                     autoRunGoal: true,
@@ -2236,7 +2716,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       _productSearch(searchTerm);
       return;
     }
-    if (compact.contains('쿠팡') && compact.contains('토스쇼핑')) {
+    if (_hasCoupangRetail(compact) && compact.contains('토스쇼핑')) {
       if (compact.contains('아이폰') || compact.contains('네이버')) {
         _changeTopic(null);
         _add(const _Line('포비', '두 쇼핑몰 비교는 등록된 안드로이드의 쿠팡과 토스쇼핑에서 할 수 있어요.'));
@@ -2248,14 +2728,14 @@ class _PobiChatPageState extends State<PobiChatPage> {
     final price = RegExp(
       r'^(.*?)\s*(?:최저가|가격\s*비교)(?:를|를\s*좀)?\s*(?:해|알려|찾아|보여)?\s*(?:줘|주세요)?[?.!]?$',
     ).firstMatch(text);
-    if (price != null) {
+    if (price != null && !thirdPartyShoppingApp) {
       _productSearch(canonicalProductQuery(price[1]!.trim()) ?? '');
       return;
     }
     if (provider == ChatProvider.gemini && items.isNotEmpty) {
       compact = _usePublicRowNumbers(compact);
     }
-    if (compact.contains('쿠팡') && RegExp('네이버|스마트스토어').hasMatch(compact)) {
+    if (_hasCoupangRetail(compact) && RegExp('네이버|스마트스토어').hasMatch(compact) && !thirdPartyShoppingApp) {
       _changeTopic(null);
       _add(
         const _Line(
@@ -2265,19 +2745,35 @@ class _PobiChatPageState extends State<PobiChatPage> {
       );
       return;
     }
+    final shopRankingCue = RegExp(
+      '상품|쇼핑|인기|순위|베스트|랭킹|어워즈|추천템|핫딜',
+    );
+    final phoneWorkflowCue = RegExp(
+      '연결|등록|지도|토스|열어|켜|작업|부탁|할수|가능|방법|실행',
+    );
+    final phoneHardwareSpecQuery = RegExp(
+      r'\d+\s*(?:기가|gb|tb)|자급제|고민|배터리\s*교체|애플케어',
+      caseSensitive: false,
+    ).hasMatch(compact);
     final explicit =
         RegExp('공모전|대회|데이콘|DrivenData', caseSensitive: false).hasMatch(compact)
         ? 'contests'
-        : compact.contains('쿠팡')
+        : !thirdPartyShoppingApp &&
+              _hasCoupangRetail(compact) &&
+              (!canRouteToAgent || shopRankingCue.hasMatch(compact))
         ? 'coupang'
-        : RegExp('네이버|스마트스토어').hasMatch(compact)
+        : (!thirdPartyShoppingApp &&
+              (compact.contains('스마트스토어') ||
+                  (compact.contains('네이버') &&
+                      (!canRouteToAgent || shopRankingCue.hasMatch(compact)))))
         ? 'naver'
-        : RegExp(
-            '열차|기차|ktx|srt|승차권|코레일|시간표|(?:서울|부산|동대구|대전)역?(?:에서|→)(?:서울|부산|동대구|대전)',
-            caseSensitive: false,
-          ).hasMatch(compact)
+        : !_nonRailDomain.hasMatch(compact) && !railInfoOrHold && rail.hasMatch(compact)
         ? 'rail'
-        : RegExp('휴대폰|핸드폰|아이폰|안드로이드|연결한폰|연결된폰|내폰|기기|토스쇼핑').hasMatch(compact)
+        : (compact.contains('토스쇼핑') ||
+              RegExp('연결한폰|연결된폰').hasMatch(compact) ||
+              (!phoneHardwareSpecQuery &&
+                  RegExp('휴대폰|핸드폰|아이폰|안드로이드|내폰|기기').hasMatch(compact) &&
+                  (!canRouteToAgent || phoneWorkflowCue.hasMatch(compact) || _hasCoupangRetail(compact))))
         ? 'phone'
         : null;
     final numbers = RegExp('첫(?:번|째)|첫거|첫건|두번|둘째|세번|셋째|[0-9]+번|다음')
@@ -2349,7 +2845,11 @@ class _PobiChatPageState extends State<PobiChatPage> {
         );
         return;
       }
-      _changeTopic(null);
+      final groceryCandidate =
+          RegExp('두유|생수|우유|계란|휴지|세제').hasMatch(compact) &&
+          RegExp('시켜야|사야').hasMatch(compact);
+      _changeTopic(groceryCandidate ? 'grocery-candidate' : null);
+      if (groceryCandidate) _groceryCandidateText = text;
       if (freeChat) {
         await _agentModel(id, text, compact);
         return;
@@ -2525,7 +3025,19 @@ class _PobiChatPageState extends State<PobiChatPage> {
         ).timeout(const Duration(seconds: 17));
       }
     }
-    if (!mounted || id != generation || items.isEmpty) return;
+    if (!mounted || id != generation) return;
+    if (items.isEmpty) {
+      if (next == 'rail') {
+        _add(
+          const _Line(
+            '포비 · 열차',
+            '출발역과 도착역(서울·대전·동대구·부산), 날짜, 시간대를 함께 알려 주시면 열차를 찾아드릴게요.',
+            rail: true,
+          ),
+        );
+      }
+      return;
+    }
     final selection = _showItems(intent, numbers);
     if (selection.isEmpty) return;
     if (next == 'rail' && !follow) {
@@ -2539,12 +3051,15 @@ class _PobiChatPageState extends State<PobiChatPage> {
           railJourney: lastJourney,
           label: widget.desk.paired ? '코레일 예매 앞단 확인 (스크린샷)' : null,
           action: widget.desk.paired
-              ? () => _openWebSession(
-                    site: compact.toLowerCase().contains('srt') ? 'srt' : 'korail',
-                    query: _clipQuery(text),
-                    goal: _clipGoal(text),
+              ? () {
+                  final handoff = _railWebHandoff(text, compact, lastJourney);
+                  return _openWebSession(
+                    site: handoff.site,
+                    query: handoff.query,
+                    goal: handoff.goal,
                     autoRunGoal: true,
-                  )
+                  );
+                }
               : null,
         ),
       );
@@ -2556,6 +3071,37 @@ class _PobiChatPageState extends State<PobiChatPage> {
       intent,
       journey: next == 'rail' ? lastJourney : null,
       selection: selection,
+    );
+  }
+
+  /// What Layer 3 gets for a rail sentence: the read day, stations and time
+  /// instead of the raw sentence, so run-together text ("낼아침서울에서부산가는…",
+  /// T07-03) reaches the site as values. The sentence stays at the goal's end.
+  ({String site, String query, String goal}) _railWebHandoff(
+    String text,
+    String compact,
+    _Journey? journey,
+  ) {
+    final said = parseRailPrefill(text);
+    final from = journey?.origin ?? said.origin;
+    final to = journey?.destination ?? said.destination;
+    final day = journey?.day ?? said.day;
+    final start = journey?.start ?? said.start;
+    final site = compact.toLowerCase().contains('srt') ||
+            compact.contains('에스알티') ||
+            isSrtOnlyStation(from) ||
+            isSrtOnlyStation(to)
+        ? 'srt'
+        : 'korail';
+    if (from == null || to == null) {
+      return (site: site, query: _clipQuery(text), goal: _clipGoal(text));
+    }
+    final dayPart = day == null ? '' : '$day ';
+    final startPart = start == null ? '' : ' ${_clock(start)}';
+    return (
+      site: site,
+      query: _clipQuery('$dayPart$from $to$startPart'),
+      goal: _clipGoal('$dayPart$from→$to${startPart.isEmpty ? '' : '$startPart 이후'} · $text'),
     );
   }
 
@@ -2576,6 +3122,407 @@ class _PobiChatPageState extends State<PobiChatPage> {
     );
   }
 
+  static const _knownWebSessionSites = <String>{
+    'catchtable',
+    'naver_booking',
+    'naver_shopping',
+    'naver_search',
+    'korail',
+    'srt',
+    'kobus',
+    'tmoney_bus',
+    'coupang',
+    '11st',
+    'gmarket',
+    'kurly',
+    'daisomall',
+    'oliveyoung',
+    'musinsa',
+    'ohouse',
+    'cgv',
+    'yes24_ticket',
+    'interpark_ticket',
+    'gov24',
+    'yeyak_seoul',
+    'tabling',
+    'kakao_map',
+    'kakao_booking',
+  };
+  static const _placeBookingWebSites = <String>{
+    'catchtable',
+    'naver_booking',
+    'tabling',
+    'kakao_booking',
+  };
+  static const _shoppingWebSites = <String>{
+    'naver_shopping',
+    'coupang',
+    '11st',
+    'gmarket',
+    'kurly',
+    'daisomall',
+    'oliveyoung',
+    'musinsa',
+    'ohouse',
+  };
+  static final _customWebSiteId = RegExp(r'^custom_[a-z0-9_-]{1,25}$');
+  static const _partyCountToken =
+      r'(?:[0-9]+\s*(?:명|인)|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:명|분))';
+  static final _unsupportedOtaOrDeliveryCue = RegExp(
+    r'쿠팡\s*이츠|배달의\s*민족|(?<![가-힣])배민|요기요|땡겨요|'
+    r'야놀자|여기어때|아고다|트립닷컴|에어비앤비|스카이스캐너',
+    caseSensitive: false,
+  );
+  static const _homographCommercePatterns =
+      r'(?<![가-힣])당근(?:(?:\s*(?:마켓|페이|알바|앱|어플|채팅|에서|으로\s*(?:사|팔|거|보)|로\s*(?:사|팔|올|거|보)|에다|에\s*(?:올|사|팔)))|'
+      r'(?:\s+\S+){0,3}\s*(?:직거래|중고|네고|끌올|나눔|매너온도)|[·,/]\s*(?:번개장터|중고나라))|'
+      r'(?:번개장터|중고나라)\s*[·,/]\s*당근|'
+      r'(?<![a-z0-9])kream(?![a-z0-9])|'
+      r'(?<![가-힣])크림(?!\s*(?:파스타|치즈|케이크|빵|스프|우동|리조또|소스|라떼))'
+      r'(?:(?:\s*(?:앱|어플|에서|으로\s*(?:사|팔|시|주|결|보)|일반배송|빠른배송|보관판매|일반판매))|'
+      r'(?:\s+\S+){0,4}\s*(?:검수|체결|입찰|리셀|드로우|시세|발매|보관판매|일반판매))|'
+      r'알리\s*익스프레스|(?<![a-z0-9])aliexpress(?![a-z0-9])|'
+      r'(?<![가-힣])알리(?!오|고|려|는|지|자|기|면|니|던|셨|시|다|바바|샤)'
+      r'(?:(?:\s*(?:에서|으로\s*(?:사|시|주|결|직|배)|로\s*(?:사|시|주|결|직|배)|직구|천원마트|초이스|주문|배송|결제|장바구니|쿠폰|할인|특가|세일|앱|어플|쇼핑|케이블))|'
+      r'(?:\s+\S+){0,3}\s*(?:직구|천원마트|초이스|장바구니|쿠폰|특가))|'
+      r'(?:테무|아마존|직구)\s*(?:랑|이랑|하고|와|과|[·,/])\s*알리(?!오)|'
+      r'(?<![가-힣])알리(?!오)\s*(?:랑|이랑|하고|와|과|[·,/])\s*(?:테무|아마존)|'
+      r'(?<![a-z0-9])temu(?![a-z0-9])|'
+      r'(?<![가-힣])테무(?!진)(?:(?:\s*(?:에서|으로\s*(?:사|시|주|결|직|배)|로\s*(?:사|시|주|결|직|배)|직구|쇼핑|주문|배송|결제|장바구니|쿠폰|할인|특가|세일|앱|어플|알리))|'
+      r'(?:\s+\S+){0,3}\s*(?:직구|장바구니|쿠폰|특가)|(?=[·,/]|\s*$))|'
+      r'(?<![가-힣])옥션(?:(?:\s*(?:에서|으로\s*(?:사|시|주|결|배)|로\s*(?:사|시|주|결|배)|장바구니|주문|결제|배송|쿠폰|할인|특가|세일|최저가|앱|어플|지마켓|g마켓|11번가))|'
+      r'(?:\s+\S+){0,3}\s*(?:장바구니|최저가|특가)|(?=[·,/]|\s*$))|'
+      r'(?:지마켓|g마켓|11번가)\s*(?:이랑|랑|하고|과|와|[·,/])\s*옥션|'
+      r'(?<![a-z0-9])amazon(?![a-z0-9])|'
+      r'(?<![가-힣])아마존(?:(?:\s*(?:에서|으로\s*(?:사|시|주|결|직|배)|로\s*(?:사|시|주|결|직|배)|직구|프라임|재팬|장바구니|주문|결제|배송|쿠폰|할인|특가|세일|최저가|앱|어플))|'
+      r'(?:\s+\S+){0,3}\s*(?:직구|프라임|장바구니)|(?=[·,/]|\s*$))';
+  static final _unsupportedCommerceCue = RegExp(
+    '$_homographCommercePatterns|'
+    r'번개장터|중고나라|아이허브|(?<![a-z0-9])iherb(?![a-z0-9])|'
+    r'롯데\s*하이마트|하이마트|애플\s*스토어|삼성\s*닷컴|엘지전자|'
+    r'(?<![가-힣])이케아|(?<![a-z0-9])ikea(?![a-z0-9])|지그재그|에이블리|'
+    r'(?<![a-z0-9])29cm(?![a-z0-9])|(?<![a-z0-9])ssg(?![a-z0-9])|쓱닷컴|'
+    '전자랜드|롯데온|트레이더스|${_unsupportedOtaOrDeliveryCue.pattern}',
+    caseSensitive: false,
+  );
+  // Terms of a booking that people mention on the way to asking for it ("no refund is fine, just book it").
+  static final _bookingTermsTopicCue = RegExp(
+    r'환불|예외\s*취소|무료\s*취소|위약금|고객\s*센터|(?:변경|취소)?\s*수수료',
+    caseSensitive: false,
+  );
+  static final _bookingRequestCue = RegExp(
+    r'예약(?:좀|만|도|으로|\s)*(?:(?:해|잡아|걸어|넣어)\s*(?:줘|주세요|주라|줄래|줘요)|부탁|하고\s*싶|할래|할게)|웨이팅\s*걸어\s*(?:줘|주)|자리\s*(?:좀\s*)?잡아\s*(?:줘|주)',
+    caseSensitive: false,
+  );
+  // Asking Pobi to book, change, find or pick a place - as opposed to asking about a visit.
+  static final _placeErrandCue = RegExp(
+    r'추천(?!\s*받)|찾아\s*(?:줘|주|줄|봐|볼)|찾고\s*있|찾는\s*중|알아\s*봐|검색|플레이스|'
+    r'(?:잡아|변경|취소|바꿔|미뤄|당겨|옮겨)\s*(?:해\s*)?(?:줘|주세요|주라|줄래|주실|주시)|'
+    r'예약\s*(?:가능|되는|돼|할\s*수)|'
+    r'어디(?:가|로|서|에|\s)*(?:좋|괜찮|잘|있|가야|갈)|'
+    r'(?:근처|주변|가까운)[^.?!]*(?:있어|있나|있을까|없어|없나|없을까)|'
+    r'(?:예약|미용실|헤어샵|바버샵|네일샵|네일|치과|피부과|한의원|안과|의원|병원|숙소|펜션)\s*(?:좀|요|부탁\S*)?\s*[.!~]*$',
+    caseSensitive: false,
+  );
+  static bool _asksToBookOrFindPlace(String text) =>
+      _bookingRequestCue.hasMatch(text) || _placeErrandCue.hasMatch(text.trim());
+  static final _activeReservationActionCue = RegExp(
+    r'예약(?!했|한\s*거|취소)|웨이팅|원격\s*줄\s*서|줄\s*서기|빈\s*자리',
+    caseSensitive: false,
+  );
+  static final _explicitDiningOrSalonTargetCue = RegExp(
+    r'캐치테이블|테이블링|네이버\s*예약|네이버\s*플레이스|카카오\s*예약|헤이유미|heyyumi|'
+    r'식당|맛집|레스토랑|오마카세|파인다이닝|다이닝|이자카야|고깃집|횟집|파스타집|초밥집|스시집|'
+    r'(?<![가-힣])(?<!네이버\s)(?<!다음\s)카페(?!인)|베이커리|디저트\s*샵|미용실|헤어샵|바버샵|네일샵|'
+    r'(?:(?:병원|치과|피부과|한의원|안과|의원|정형외과|내과|소아과)(?!\s*(?:갔다|다녀|비(?![가-힣]))))|'
+    '(?:$_partyCountToken.*(?:저녁|점심|식사|자리))|(?:(?:저녁|점심|식사|자리).*$_partyCountToken)',
+    caseSensitive: false,
+  );
+  static final _strongPlaceBookingCue = RegExp(
+    r'캐치테이블|테이블링|네이버\s*예약|네이버\s*플레이스|카카오\s*예약|헤이유미|heyyumi|'
+    r'식당|맛집|레스토랑|오마카세|파인다이닝|다이닝|이자카야|고깃집|횟집|파스타집|초밥집|스시집|'
+    r'미용실|헤어샵|바버샵|네일샵|'
+    r'(?:(?:병원|치과|피부과|한의원|안과|의원|정형외과|내과|소아과|검진)(?!\s*(?:갔다|다녀|비(?![가-힣]))))|'
+    r'(?:(?:(?<![가-힣])(?<!네이버\s)(?<!다음\s)카페(?!인)|베이커리).*(?:예약|접수|웨이팅|줄\s*서|플레이스|빈\s*자리))|'
+    r'(?:(?:예약|접수|웨이팅|줄\s*서|플레이스|빈\s*자리).*(?:(?<![가-힣])(?<!네이버\s)(?<!다음\s)카페(?!인)|베이커리))|'
+    r'펜션|풀빌라|리조트|게스트하우스|캠핑장|글램핑|원데이\s*클래스|사진관|'
+    r'방문\s*예약|웨이팅|원격\s*줄\s*서|빈\s*자리|'
+    '(?:$_partyCountToken.*(?:저녁|점심|예약|자리))|(?:(?:예약|자리).*$_partyCountToken)',
+    caseSensitive: false,
+  );
+  static final _ambiguousPlaceOrProductCue = RegExp(
+    r'브런치|파스타|초밥|스시|네일|숙소|호텔|공방|스튜디오',
+    caseSensitive: false,
+  );
+  static final _retailOverrideCue = RegExp(
+    r'로켓\s*배송|새벽\s*배송|한\s*박스|장바구니|최저가|가격\s*비교|재구매|택배|반품|교환|'
+    r'재고|세일|소스|스티커|밀키트|면\s*한|시켜야|시키려|사야|살까|사려|사고\s*싶',
+    caseSensitive: false,
+  );
+  static final _nonPlaceBookingCue = RegExp(
+    r'배달|배달팁|예약\s*주문|야식|편의점|택배|반품|교환|환불|송금|이체|더치페이|정산|'
+    r'공공서비스|테니스장|키즈카페|공모전|데이콘|항공|비행기|렌터카|시내버스|지하철|'
+    r'매장\s*픽업|스마트\s*픽|매직\s*픽업|수리|배터리|애플케어|'
+    r'예외\s*취소|무료\s*취소|위약금|고객\s*센터|'
+    // A booking already made, being moved or asked about (T11-11): not a new booking to open.
+    r'수수료|예약\s*변경|(?:미루|미뤄|옮기|옮겨|당기|당겨)(?:려면|면|도\s*(?:돼|되))|'
+    r'예약(?:창|은|도)?\s*(?:말고|보류|나중에)|잡지\s*말고|미리\s*승인',
+    caseSensitive: false,
+  );
+  static final _compareShopsCue = RegExp(
+    r'네이버\s*쇼핑|스마트\s*스토어|가격\s*비교|최저가|비교',
+    caseSensitive: false,
+  );
+  static final _goodsShoppingCue = RegExp(
+    r'시켜야|시키려|사야|살까|사려|사고\s*싶|사줘|사줄|구매|주문|재구매|재고|세일|'
+    r'최저가|가격\s*비교|장바구니|새벽\s*배송|로켓\s*배송|한\s*박스',
+    caseSensitive: false,
+  );
+  static final _transitInquiryCue = RegExp(
+    r'교통편|기차|열차|승차권|코레일|\bktx\b|\bsrt\b|고속버스|시외버스|코버스',
+    caseSensitive: false,
+  );
+
+  static String _busWebGoal({
+    required String origin,
+    required String destination,
+    required String date,
+    required String weekday,
+    required String time,
+    required bool weekdayRead,
+    required bool timeRead,
+    required String text,
+    String explicitGoal = '',
+  }) {
+    final parts = <String>[
+      if (origin.isNotEmpty || destination.isNotEmpty)
+        '${origin.isEmpty ? '출발지' : origin}→${destination.isEmpty ? '도착지' : destination}',
+      if (weekdayRead) '$date ($weekday)',
+      if (timeRead) time,
+    ];
+    final tail = explicitGoal.trim().isNotEmpty ? explicitGoal.trim() : text.trim();
+    if (parts.isEmpty) return _clipGoal(tail);
+    return _clipGoal('${parts.join(' · ')}${tail.isEmpty ? '' : ' · $tail'}');
+  }
+
+  static String _busParsedGoal(
+    ({
+      String origin,
+      String destination,
+      String weekday,
+      String date,
+      String time,
+      int party,
+      String site,
+      List<String> originChoices,
+      List<String> destinationChoices,
+      bool routeRead,
+      bool weekdayRead,
+      bool timeRead,
+    }) parsed,
+    String text, {
+    String explicitGoal = '',
+  }) => _busWebGoal(
+    origin: parsed.origin,
+    destination: parsed.destination,
+    date: parsed.date,
+    weekday: parsed.weekday,
+    time: parsed.time,
+    weekdayRead: parsed.weekdayRead,
+    timeRead: parsed.timeRead,
+    text: text,
+    explicitGoal: explicitGoal,
+  );
+
+  static String? _namedShoppingWebSite(String text) {
+    if (RegExp(r'올리브영|올영', caseSensitive: false).hasMatch(text)) {
+      return 'oliveyoung';
+    }
+    if (RegExp(r'무신사', caseSensitive: false).hasMatch(text)) {
+      return 'musinsa';
+    }
+    if (RegExp(r'오늘의\s*집', caseSensitive: false).hasMatch(text)) {
+      return 'ohouse';
+    }
+    if (RegExp(r'다이소', caseSensitive: false).hasMatch(text)) {
+      return 'daisomall';
+    }
+    if (RegExp(r'11번가|십일번가|\b11st\b', caseSensitive: false).hasMatch(text)) {
+      return '11st';
+    }
+    if (RegExp(r'지마켓|g마켓|\bgmarket\b', caseSensitive: false).hasMatch(text)) {
+      return 'gmarket';
+    }
+    if (RegExp(r'마켓\s*컬리|뷰티\s*컬리|컬리', caseSensitive: false).hasMatch(text)) {
+      return 'kurly';
+    }
+    if (_hasCoupangRetail(text.replaceAll(RegExp(r'\s+'), ''))) {
+      return 'coupang';
+    }
+    if (RegExp(r'네이버\s*쇼핑|스마트\s*스토어', caseSensitive: false).hasMatch(text)) {
+      return 'naver_shopping';
+    }
+    return null;
+  }
+
+  /// True when the sentence is about something other than booking a place.
+  ///
+  /// A sentence that asks to book a named kind of place ("...예약해줘") keeps its booking even if it mentions
+  /// refund or cancel terms in passing. A question about a booking already made ("예약해뒀는데 위약금...") does
+  /// not ask, so the terms still veto it. Every other veto word (delivery, flights, "not now") always counts.
+  static bool _vetoesPlaceBooking(String text) {
+    if (!_nonPlaceBookingCue.hasMatch(text)) return false;
+    if (_bookingRequestCue.hasMatch(text) && _explicitDiningOrSalonTargetCue.hasMatch(text)) {
+      return _nonPlaceBookingCue.hasMatch(text.replaceAll(_bookingTermsTopicCue, ' '));
+    }
+    return true;
+  }
+
+  static bool _hasExplicitPlaceReservation(String text) {
+    if (_vetoesPlaceBooking(text) || _unsupportedOtaOrDeliveryCue.hasMatch(text)) {
+      return false;
+    }
+    if (RegExp(r'장바구니|로켓\s*배송|새벽\s*배송|택배|재구매', caseSensitive: false).hasMatch(text)) {
+      return false;
+    }
+    return _explicitDiningOrSalonTargetCue.hasMatch(text) &&
+        _activeReservationActionCue.hasMatch(text);
+  }
+
+  static bool _hasPlaceBookingIntent(String text, {bool allowDiningFollowUp = false}) {
+    if (_vetoesPlaceBooking(text)) {
+      return false;
+    }
+    if (_hasExplicitPlaceReservation(text)) {
+      return true;
+    }
+    if (_unsupportedCommerceCue.hasMatch(text)) {
+      return false;
+    }
+    final namedShop = _namedShoppingWebSite(text);
+    if (isCatchTableRequest(text) || _strongPlaceBookingCue.hasMatch(text)) {
+      if (namedShop != null) {
+        return RegExp(r'식당|맛집|미용실|병원|예약').hasMatch(text) &&
+            !_retailOverrideCue.hasMatch(text);
+      }
+      return true;
+    }
+    if (_ambiguousPlaceOrProductCue.hasMatch(text)) {
+      if (namedShop != null || _retailOverrideCue.hasMatch(text)) {
+        return RegExp(r'방문\s*예약|웨이팅|원격\s*줄\s*서|빈\s*자리').hasMatch(text);
+      }
+      return true;
+    }
+    if ((isDiningBookingRequest(text) || useDiningAgent(text)) &&
+        namedShop == null &&
+        !_transitInquiryCue.hasMatch(text) &&
+        !_goodsShoppingCue.hasMatch(text)) {
+      return true;
+    }
+    if (allowDiningFollowUp &&
+        namedShop == null &&
+        !_transitInquiryCue.hasMatch(text) &&
+        !_goodsShoppingCue.hasMatch(text)) {
+      return true;
+    }
+    return false;
+  }
+
+  static String? _resolveAgentWebSite(
+    String? rawSite,
+    String text, {
+    bool allowDiningFollowUp = false,
+  }) {
+    final trimmed = rawSite?.trim().toLowerCase();
+    final hasExplicit = trimmed != null && trimmed.isNotEmpty;
+    final validSite = hasExplicit &&
+            (_knownWebSessionSites.contains(trimmed) ||
+                _customWebSiteId.hasMatch(trimmed))
+        ? trimmed
+        : null;
+    if (hasExplicit && validSite == null) return null;
+
+    final namedShop = _namedShoppingWebSite(text);
+    final hasPlace = _hasPlaceBookingIntent(
+      text,
+      allowDiningFollowUp: allowDiningFollowUp,
+    );
+    // The owner named one store ("올리브영 ... 재고 봐줘"): open it, not the comparison hub the AI
+    // picked (L2-07). Asking to compare keeps the hub. Mirrors server/agent_chat.py.
+    if (validSite == 'naver_shopping' &&
+        !hasPlace &&
+        namedShop != null &&
+        namedShop != 'naver_shopping' &&
+        !_compareShopsCue.hasMatch(text)) {
+      return namedShop;
+    }
+    final unsupportedStore =
+        !hasPlace && namedShop == null && _unsupportedCommerceCue.hasMatch(text);
+    final hasTransit = _transitInquiryCue.hasMatch(text);
+    final hasGoods =
+        !hasPlace &&
+        !hasTransit &&
+        !_nonPlaceBookingCue.hasMatch(text) &&
+        _goodsShoppingCue.hasMatch(text);
+
+    if (validSite == null) {
+      if (unsupportedStore) return null;
+      if (namedShop != null && !hasPlace) return namedShop;
+      if (hasGoods) return 'naver_shopping';
+      if (isCatchTableRequest(text) && hasPlace) return 'catchtable';
+      if (text.contains('테이블링') && hasPlace) return 'tabling';
+      if (hasPlace) return 'naver_booking';
+      return null;
+    }
+    if (_placeBookingWebSites.contains(validSite)) {
+      if (!hasPlace) {
+        if (unsupportedStore) return null;
+        if (namedShop != null) return namedShop;
+        if (hasGoods) return 'naver_shopping';
+        return null;
+      }
+      if (text.contains('캐치테이블') &&
+          !text.contains('네이버') &&
+          !text.contains('테이블링') &&
+          !text.contains('카카오')) {
+        return 'catchtable';
+      }
+      if (text.contains('테이블링') &&
+          !text.contains('네이버') &&
+          !text.contains('캐치테이블') &&
+          !text.contains('카카오')) {
+        return 'tabling';
+      }
+      if (RegExp(r'네이버\s*(?:예약|플레이스)').hasMatch(text) &&
+          !text.contains('캐치테이블') &&
+          !text.contains('테이블링')) {
+        return 'naver_booking';
+      }
+    }
+    return validSite;
+  }
+
+  static String _resolveAgentWebQuery(Json? action, String text, String site) {
+    final explicit = (action?['query'] is String ? (action!['query'] as String).trim() : '')
+        .isNotEmpty
+        ? (action!['query'] as String).trim()
+        : (action?['venue'] is String ? (action!['venue'] as String).trim() : '');
+    if (explicit.isNotEmpty) return explicit;
+    if (_placeBookingWebSites.contains(site)) {
+      return diningRequestDetails(text, agent: true).venue;
+    }
+    if (_shoppingWebSites.contains(site)) {
+      final items = groceryItemsSaid(text);
+      if (items.isNotEmpty) {
+        return [
+          for (final item in items)
+            '${item['name']}${(item['spec'] as String? ?? '').isEmpty ? '' : ' ${item['spec']}'}',
+        ].join(' ');
+      }
+    }
+    return '';
+  }
+
   (
     String? label,
     Future<void> Function()? action,
@@ -2583,62 +3530,147 @@ class _PobiChatPageState extends State<PobiChatPage> {
     Future<void> Function()? secondAction,
   )
   _agentButtons(Json? action, String text) {
-    final tool = action?['tool'] as String?;
-    final query =
-        (action?['query'] as String?) ??
-        (action?['venue'] as String?) ??
-        diningRequestDetails(text, agent: true).venue;
-    final goal = (action?['goal'] as String?) ?? '';
-    final site =
-        (action?['site'] as String?) ??
-        (isCatchTableRequest(text) ? 'catchtable' : 'naver_booking');
+    final tool = action?['tool'] is String ? action!['tool'] as String : null;
+    final explicitQuery =
+        (action?['query'] is String ? (action!['query'] as String).trim() : '');
+    final diningQuery = explicitQuery.isNotEmpty
+        ? explicitQuery
+        : (action?['venue'] is String && (action!['venue'] as String).trim().isNotEmpty
+              ? (action['venue'] as String).trim()
+              : diningRequestDetails(text, agent: true).venue);
+    final goal = action?['goal'] is String ? action!['goal'] as String : '';
+    final rawSite = action?['site'] is String ? action!['site'] as String : null;
+    final hasDiningContext =
+        topic == 'dining' ||
+        freeHistory.any((h) => _strongPlaceBookingCue.hasMatch(h.text));
+    final resolvedSite = _resolveAgentWebSite(
+      rawSite,
+      text,
+      allowDiningFollowUp: hasDiningContext,
+    );
 
     switch (tool) {
       case 'bus_booking':
       case 'watch_create':
-        final busOrigin = (action?['origin'] as String?) ?? '강릉';
-        final busDest = (action?['destination'] as String?) ?? '서울';
-        final busSite = (action?['site'] as String?) ??
-            (RegExp(r'시외|티머니', caseSensitive: false).hasMatch(text)
-                ? 'tmoney_bus'
-                : 'kobus');
+        final isBusWatch = tool == 'bus_booking' ||
+            rawSite == 'kobus' ||
+            rawSite == 'tmoney_bus' ||
+            (rawSite == null && isBusBookingRequest(text));
+        if (!isBusWatch) {
+          if (resolvedSite == null) return (null, null, null, null);
+          final watchQuery = _resolveAgentWebQuery(action, text, resolvedSite);
+          return (
+            '감시·웹 자동 탐색 열기',
+            () => _openWebSession(
+              site: resolvedSite,
+              query: watchQuery,
+              goal: goal.isEmpty ? text : goal,
+            ),
+            null,
+            null,
+          );
+        }
+        // What the model left out comes from the sentence, never from a built-in city.
+        final busSaid = parseBusRequest(text);
+        final busOrigin = busSaid.origin.isNotEmpty
+            ? busSaid.origin
+            : (text.contains('단골') && action?['origin'] is String
+                  ? action!['origin'] as String
+                  : '');
+        final busDest = busSaid.destination.isNotEmpty
+            ? busSaid.destination
+            : (text.contains('단골') && action?['destination'] is String
+                  ? action!['destination'] as String
+                  : '');
+        final busSite = (rawSite == 'kobus' || rawSite == 'tmoney_bus')
+            ? rawSite!
+            : (RegExp(r'시외|티머니', caseSensitive: false).hasMatch(text)
+                  ? 'tmoney_bus'
+                  : 'kobus');
         return (
           tool == 'watch_create' ? '배차·빈자리 감시 열기' : '단골 버스 예매 열기',
           () => _openBusBooking(text),
           '맥 전용 Chrome에서 열기',
           () => _openWebSession(
             site: busSite,
-            query: '$busOrigin $busDest',
-            goal: goal.isEmpty ? text : goal,
+            query: '$busOrigin $busDest'.trim(),
+            goal: _busWebGoal(
+              origin: busOrigin,
+              destination: busDest,
+              date: busSaid.date,
+              weekday: busSaid.weekday,
+              time: busSaid.time,
+              weekdayRead: busSaid.weekdayRead,
+              timeRead: busSaid.timeRead,
+              text: text,
+              explicitGoal: goal,
+            ),
           ),
         );
       case 'web_session':
+        if (resolvedSite == null) return (null, null, null, null);
+        var webQuery = _resolveAgentWebQuery(action, text, resolvedSite);
+        var webGoal = goal.isEmpty ? _clipGoal(text) : goal;
+        if (resolvedSite == 'korail' || resolvedSite == 'srt') {
+          // The AI opened the rail site for a follow-up ("이른 시간 없나?"): the
+          // trip is what this sentence or the rail turn right before it said.
+          // Run-together sentences ("낼아침서울에서부산가는…", T07-03) name the stations too, so
+          // the read values replace the raw sentence as the query whenever a route was read.
+          final trip = _railSaidWithPreviousTurn(text);
+          final from = trip.origin, to = trip.destination;
+          if (from != null && to != null) {
+            final day = trip.day == null ? '' : '${trip.day} ';
+            final start = trip.start == null ? '' : ' ${_clock(trip.start!)}';
+            webQuery = _clipQuery('$day$from $to$start');
+            if (!webGoal.contains('$from→$to')) {
+              webGoal = _clipGoal('$day$from→$to${start.isEmpty ? '' : '$start 이후'} · $webGoal');
+            }
+          }
+        }
         return (
           '맥 전용 Chrome에서 열기',
-          () => _openWebSession(site: site, query: query, goal: goal),
-          site == 'catchtable' ? '헤이유미로 지금 빈자리 확인' : null,
-          site == 'catchtable' ? () => _openDiningAgent(text) : null,
+          () => _openWebSession(site: resolvedSite, query: webQuery, goal: webGoal),
+          resolvedSite == 'catchtable' ? '헤이유미로 지금 빈자리 확인' : null,
+          resolvedSite == 'catchtable' ? () => _openDiningAgent(text) : null,
         );
       case 'mini_app':
-        final promptArg = (action?['prompt'] as String?) ?? text;
+        final promptArg = action?['prompt'] is String ? action!['prompt'] as String : text;
         return (
-          '미니앱 만들기 열기',
-          () => _openMiniAppsVault(initialPrompt: _clipGoal(promptArg)),
+          '✨ 미니앱 바로 만들기',
+          () => _openMiniAppsVault(initialPrompt: _clipGoal(promptArg), autoGenerate: true),
           '미니앱 보관함 열기',
           () => _openMiniAppsVault(),
         );
       case 'dining_heyyumi':
+        if (!_hasPlaceBookingIntent(text, allowDiningFollowUp: hasDiningContext)) {
+          return (null, null, null, null);
+        }
+        final heyyumiParty = action?['party'] is num ? (action!['party'] as num).toInt() : null;
+        final heyyumiGoal = goal.isEmpty ? _clipGoal(text) : goal;
+        final heyyumiWebSite =
+            resolvedSite != null && _placeBookingWebSites.contains(resolvedSite)
+                ? resolvedSite
+                : (isCatchTableRequest(text) ? 'catchtable' : 'naver_booking');
         return (
           '헤이유미로 지금 빈자리 확인',
-          () => _openDiningAgent(query.isEmpty ? text : '$query 예약'),
+          () => _openDiningAgent(
+            text,
+            fallbackVenue: diningQuery,
+            fallbackParty: heyyumiParty,
+          ),
           '맥 전용 Chrome에서 열기',
-          () => _openWebSession(site: 'catchtable', query: query, goal: goal),
+          () => _openWebSession(site: heyyumiWebSite, query: diningQuery, goal: heyyumiGoal),
         );
       case 'dining_catchtable':
+        if (!_hasPlaceBookingIntent(text, allowDiningFollowUp: hasDiningContext)) {
+          return (null, null, null, null);
+        }
         final details = diningRequestDetails(text, agent: true);
+        final rawParty = action?['party'];
+        final catchtableGoal = goal.isEmpty ? _clipGoal(text) : goal;
         final summary = formatDiningSummary(
-          venue: details.venue.isEmpty ? query : details.venue,
-          party: (action?['party'] as int?) ?? details.party,
+          venue: details.venue.isEmpty ? diningQuery : details.venue,
+          party: rawParty is num ? rawParty.toInt() : details.party,
           day: details.day,
           time: details.time,
           unqualified: details.unqualified,
@@ -2646,28 +3678,85 @@ class _PobiChatPageState extends State<PobiChatPage> {
         );
         return (
           '맥 전용 Chrome에서 열기',
-          () => _openWebSession(site: 'catchtable', query: query, goal: goal),
+          () => _openWebSession(site: 'catchtable', query: diningQuery, goal: catchtableGoal),
           summary.isNotEmpty ? '조건 복사하고 캐치테이블 열기' : '헤이유미로 지금 빈자리 확인',
           summary.isNotEmpty
               ? () async {
-                  await launchCatchTableHandoff(
-                    summary: summary,
-                    platform: Theme.of(context).platform,
-                  );
+                  try {
+                    final opened = await launchCatchTableHandoff(
+                      summary: summary,
+                      platform: Theme.of(context).platform,
+                    );
+                    if (!opened && mounted) {
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        const SnackBar(content: Text('조건을 복사하고 캐치테이블 웹으로 이동했어요.')),
+                      );
+                    }
+                  } catch (_) {
+                    if (mounted) {
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        const SnackBar(content: Text('조건을 복사했어요. 캐치테이블 앱에서 붙여넣어 주세요.')),
+                      );
+                    }
+                  }
                 }
               : () => _openDiningAgent(text),
         );
       case 'rail_korail':
+        final railSaid = _railSaidWithPreviousTurn(text);
+        final railSite = text.toLowerCase().contains('srt') ||
+                text.contains('에스알티') ||
+                isSrtOnlyStation(railSaid.origin) ||
+                isSrtOnlyStation(railSaid.destination)
+            ? 'srt'
+            : 'korail';
+        final railHasRoute =
+            railSaid.origin != null && railSaid.destination != null;
+        final railDay = railSaid.day == null ? '' : '${railSaid.day} ';
+        final railFrom =
+            railSaid.start == null ? '' : ' ${_clock(railSaid.start!)}';
+        final railQuery = railHasRoute
+            ? _clipQuery('$railDay${railSaid.origin} ${railSaid.destination}$railFrom')
+            : _clipQuery(text);
+        final railGoal = goal.isEmpty
+            ? _clipGoal(
+                railHasRoute
+                    ? '$railDay${railSaid.origin}→${railSaid.destination}${railFrom.isEmpty ? '' : '$railFrom 이후'} · $text'
+                    : text,
+              )
+            : goal;
         return (
           '기차표 예매 (코레일+)',
-          () => openRailBooking(context, desk: widget.desk),
+          () => openRailBooking(
+            context,
+            desk: widget.desk,
+            initialOrigin: railSaid.origin,
+            initialDestination: railSaid.destination,
+            initialDay: railSaid.day,
+            initialStart: railSaid.start,
+            initialEnd: railSaid.end,
+            note: railPrefillNote(railSaid),
+            requireExplicitPick: true,
+          ),
           '맥 전용 Chrome에서 열기',
-          () => _openWebSession(site: 'korail', goal: goal),
+          () => _openWebSession(site: railSite, query: railQuery, goal: railGoal),
         );
       case 'grocery':
+        if (_nonGroceryStoreCue.hasMatch(text) ||
+            (_cosmeticNonGroceryCue.hasMatch(text) && !_foodGroceryStapleCue.hasMatch(text))) {
+          return (null, null, null, null);
+        }
+        final agentSaid = groceryItemsSaid(text);
+        String? savedBasketId;
         return (
           groceryTitle,
-          () => openGrocery(context, widget.desk),
+          () => openGrocery(
+            context,
+            widget.desk,
+            saidItems: savedBasketId == null ? agentSaid : const <Json>[],
+            initialBasketId: savedBasketId,
+            onBasketCreated: (createdId) => savedBasketId = createdId,
+          ),
           null,
           null,
         );
@@ -2694,7 +3783,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       case 'product_search':
         return (
           productSearchTitle,
-          () async => _productSearch(query),
+          () async => _productSearch(explicitQuery),
           null,
           null,
         );
@@ -2702,31 +3791,106 @@ class _PobiChatPageState extends State<PobiChatPage> {
         return widget.onDevices != null
             ? ('맥 서비스 준비 상태 보기', widget.onDevices!, null, null)
             : (null, null, null, null);
+      case 'ai_mcp_hub':
+        final tabName = action?['tab'] is String ? action!['tab'] as String : 'models';
+        final presetName = action?['preset'] is String ? action!['preset'] as String : null;
+        final tabIdx = switch (tabName) {
+          'mcp' => 1,
+          'calendar' => 2,
+          'guide' => 3,
+          'ceo' || 'delegations' => 4,
+          _ => 0,
+        };
+        return (
+          'AI · MCP · 사양 허브 열기',
+          () => _openAiMcpHub(initialTab: tabIdx, initialPreset: presetName),
+          null,
+          null,
+        );
+      case 'ceo_delegate':
+        return (
+          'CEO 병렬·야간 위임 보드 열기',
+          () => _openAiMcpHub(initialTab: 4),
+          null,
+          null,
+        );
+      case 'mcp_approval':
+        final callId = action?['call_id'] is String ? action!['call_id'] as String : '';
+        if (callId.isEmpty) return (null, null, null, null);
+        return (
+          '승인하고 실행',
+          () async {
+            try {
+              await widget.desk.mcpApprove(callId, true);
+              if (mounted) _add(const _Line('포비', '승인한 MCP 작업을 실행했어요.'));
+            } on Problem catch (e) {
+              if (mounted) _add(_Line('포비', e.message));
+            }
+          },
+          '거절',
+          () async {
+            try {
+              await widget.desk.mcpApprove(callId, false);
+              if (mounted) _add(const _Line('포비', 'MCP 쓰기 작업을 취소했어요.'));
+            } on Problem catch (e) {
+              if (mounted) _add(_Line('포비', e.message));
+            }
+          },
+        );
       default:
         if (isBusBookingRequest(text)) {
           final busSite = RegExp(r'시외|티머니', caseSensitive: false).hasMatch(text)
               ? 'tmoney_bus'
               : 'kobus';
+          final busSaid = parseBusRequest(text);
           return (
             '단골 버스 예매 열기',
             () => _openBusBooking(text),
             '맥 전용 Chrome에서 열기',
-            () => _openWebSession(site: busSite, goal: _clipGoal(text)),
+            () => _openWebSession(
+              site: busSite,
+              query: '${busSaid.origin} ${busSaid.destination}'.trim(),
+              goal: _busParsedGoal(busSaid, text),
+            ),
           );
         }
-        if (useDiningAgent(text) ||
-            isDiningBookingRequest(text) ||
-            _webAgentIntent.hasMatch(text)) {
+        if (useDiningAgent(text) || isDiningBookingRequest(text)) {
+          final diningSite = resolvedSite ??
+              (isCatchTableRequest(text) ? 'catchtable' : 'naver_booking');
           return (
             '맥 전용 Chrome에서 열기',
-            () => _openWebSession(site: site, query: _clipQuery(query), goal: _clipGoal(text)),
+            () => _openWebSession(
+              site: diningSite,
+              query: _clipQuery(diningQuery),
+              goal: _clipGoal(text),
+            ),
             '헤이유미로 지금 빈자리 확인',
             () => _openDiningAgent(text),
+          );
+        }
+        if (_webAgentIntent.hasMatch(text) && resolvedSite != null) {
+          final webQuery = _resolveAgentWebQuery(action, text, resolvedSite);
+          return (
+            '맥 전용 Chrome에서 열기',
+            () => _openWebSession(
+              site: resolvedSite,
+              query: _clipQuery(webQuery),
+              goal: _clipGoal(text),
+            ),
+            resolvedSite == 'catchtable' ? '헤이유미로 지금 빈자리 확인' : null,
+            resolvedSite == 'catchtable' ? () => _openDiningAgent(text) : null,
           );
         }
         return (null, null, null, null);
     }
   }
+
+  String _limitActionLabel(ChatProvider target) => switch (target) {
+    ChatProvider.chatgpt => '사용량 확인하기',
+    ChatProvider.gemini => 'Gemini 한도 안내',
+    ChatProvider.hub => 'AI 허브 설정 열기',
+    _ => '${target.label} 연결 확인',
+  };
 
   Future<void> _agentModel(int id, String text, String compact) async {
     if (_isFreeBlocked(text)) {
@@ -2741,7 +3905,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
     final target = provider;
     if (checking) await statusRequest;
     if (!mounted || id != generation || target != provider) return;
-    if (!plan || !widget.desk.paired) {
+    if ((!plan && target != ChatProvider.hub) || !widget.desk.paired) {
       _add(
         _Line(
           '포비',
@@ -2764,6 +3928,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       final providerName = switch (target) {
         ChatProvider.gemini => 'gemini',
         ChatProvider.openclaw => 'openclaw',
+        ChatProvider.hub => 'hub',
         _ => 'chatgpt',
       };
       String rawAnswer;
@@ -2781,12 +3946,14 @@ class _PobiChatPageState extends State<PobiChatPage> {
         rawAnswer = switch (target) {
           ChatProvider.gemini => await widget.desk.geminiFree(prompt: text, history: history),
           ChatProvider.openclaw => await widget.desk.openclawFree(prompt: text, history: history),
+          ChatProvider.hub => await widget.desk.hubFree(prompt: text, history: history),
           _ => await widget.desk.chatFree(prompt: text, history: history),
         };
       } on UnimplementedError {
         rawAnswer = switch (target) {
           ChatProvider.gemini => await widget.desk.geminiFree(prompt: text, history: history),
           ChatProvider.openclaw => await widget.desk.openclawFree(prompt: text, history: history),
+          ChatProvider.hub => await widget.desk.hubFree(prompt: text, history: history),
           _ => await widget.desk.chatFree(prompt: text, history: history),
         };
       } on Problem catch (e) {
@@ -2794,6 +3961,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
         rawAnswer = switch (target) {
           ChatProvider.gemini => await widget.desk.geminiFree(prompt: text, history: history),
           ChatProvider.openclaw => await widget.desk.openclawFree(prompt: text, history: history),
+          ChatProvider.hub => await widget.desk.hubFree(prompt: text, history: history),
           _ => await widget.desk.chatFree(prompt: text, history: history),
         };
       }
@@ -2827,22 +3995,35 @@ class _PobiChatPageState extends State<PobiChatPage> {
             failure is Problem &&
             failure.status == 429 &&
             failure.message.contains('한도');
+        final zeroCostLocked =
+            failure is Problem &&
+            failure.status == 403 &&
+            failure.message.contains('zero_cost_lock');
         final blocked = failure is Problem && failure.status == 400;
         _add(
           _Line(
             limit ? target.label : '포비',
             failure is Problem
                 ? failure.message
+                : isNetworkError(failure)
+                ? describeNetworkError(
+                    failure,
+                    host: widget.desk.serverPureHost,
+                  )
                 : '${target.label} 답변을 받지 못했어요. 맥 연결을 확인해 주세요.',
             action: blocked
                 ? null
+                : zeroCostLocked
+                ? () => _openAiMcpHub(initialTab: 0)
                 : limit && target == ChatProvider.chatgpt
                 ? _usage
                 : () => _settings(target),
             label: blocked
                 ? null
+                : zeroCostLocked
+                ? '무료 AI 허브 열기'
                 : limit
-                ? (target == ChatProvider.chatgpt ? '사용량 확인하기' : 'Gemini 한도 안내')
+                ? _limitActionLabel(target)
                 : '${target.label} 연결 확인',
           ),
         );
@@ -2890,6 +4071,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
       final ask = switch (target) {
         ChatProvider.gemini => widget.desk.geminiAnswer,
         ChatProvider.openclaw => widget.desk.openclawAnswer,
+        ChatProvider.hub => widget.desk.hubAnswer,
         _ => widget.desk.chatAnswer,
       };
       final answer = await ask(
@@ -2915,6 +4097,10 @@ class _PobiChatPageState extends State<PobiChatPage> {
             failure is Problem &&
             failure.status == 429 &&
             failure.message.contains('한도');
+        final zeroCostLocked =
+            failure is Problem &&
+            failure.status == 403 &&
+            failure.message.contains('zero_cost_lock');
         final sourceChanged =
             failure is Problem &&
             failure.status == 409 &&
@@ -2924,14 +4110,23 @@ class _PobiChatPageState extends State<PobiChatPage> {
             limit ? target.label : '포비',
             failure is Problem
                 ? failure.message
+                : isNetworkError(failure)
+                ? describeNetworkError(
+                    failure,
+                    host: widget.desk.serverPureHost,
+                  )
                 : '${target.label} 답변을 받지 못했어요. 맥 연결을 확인해 주세요.',
             action: sourceChanged
                 ? null
+                : zeroCostLocked
+                ? () => _openAiMcpHub(initialTab: 0)
                 : limit && target == ChatProvider.chatgpt
                 ? _usage
                 : () => _settings(target),
-            label: limit
-                ? (target == ChatProvider.chatgpt ? '사용량 확인하기' : 'Gemini 한도 안내')
+            label: zeroCostLocked
+                ? '무료 AI 허브 열기'
+                : limit
+                ? _limitActionLabel(target)
                 : sourceChanged
                 ? null
                 : '${target.label} 연결 확인',
@@ -2976,21 +4171,28 @@ class _PobiChatPageState extends State<PobiChatPage> {
                       ? ListView(
                           padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
                           children: [
-                            const Align(
-                              alignment: Alignment.centerLeft,
-                              child: Mark(size: 32),
-                            ),
-                            const SizedBox(height: 8),
-                            Semantics(
-                              header: true,
-                              child: Text(
-                                _greetingHeadline,
-                                style: const TextStyle(
-                                  fontSize: 26,
-                                  letterSpacing: -1.0,
-                                  fontWeight: FontWeight.w700,
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                const Mark.briefing(
+                                  key: ValueKey('chat-empty-mascot'),
+                                  size: 44,
                                 ),
-                              ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(
+                                      _greetingHeadline,
+                                      style: const TextStyle(
+                                        fontSize: 26,
+                                        letterSpacing: -1.0,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 6),
                             AssistantPrompt(
@@ -3027,7 +4229,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
                                     Icons.directions_bus_filled_outlined,
                                     size: 17,
                                   ),
-                                  label: const Text('단골 · 금 18시 강릉→서울 버스'),
+                                  label: const Text('고속·시외버스 예매'),
                                   onPressed: () => _openBusBooking(''),
                                 ),
                                 ActionChip(
@@ -3050,6 +4252,26 @@ class _PobiChatPageState extends State<PobiChatPage> {
                                   onPressed: _openExploreSheet,
                                 ),
                                 if (widget.desk.paired) ...[
+                                  ActionChip(
+                                    key: const ValueKey('home-ai-mcp-hub-chip'),
+                                    visualDensity: VisualDensity.compact,
+                                    avatar: const Icon(
+                                      Icons.hub_outlined,
+                                      size: 17,
+                                    ),
+                                    label: const Text('AI·MCP 허브'),
+                                    onPressed: () => _openAiMcpHub(),
+                                  ),
+                                  ActionChip(
+                                    key: const ValueKey('home-ceo-delegate-chip'),
+                                    visualDensity: VisualDensity.compact,
+                                    avatar: const Icon(
+                                      Icons.bolt_outlined,
+                                      size: 17,
+                                    ),
+                                    label: const Text('대표 위임·야간'),
+                                    onPressed: () => _openAiMcpHub(initialTab: 4),
+                                  ),
                                   ActionChip(
                                     key: const ValueKey('mini-apps-vault-chip'),
                                     visualDensity: VisualDensity.compact,
@@ -3171,12 +4393,24 @@ class _PobiChatPageState extends State<PobiChatPage> {
                             ),
                           ],
                         )
-                      : ListView.builder(
-                          controller: scroll,
-                          padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
-                          itemCount: lines.length,
-                          itemBuilder: (_, i) {
-                            final l = lines[i], mine = l.author == '나';
+                      : Builder(
+                          builder: (_) {
+                            final lastUserIdx = lines.lastIndexWhere(
+                              (entry) => entry.author == '나',
+                            );
+                            return ListView.builder(
+                              controller: scroll,
+                              padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
+                              itemCount: lines.length,
+                              itemBuilder: (_, i) {
+                                final l = lines[i], mine = l.author == '나';
+                                final isPriorTurn = !mine && i < lastUserIdx;
+                                final priorBtnStyle = isPriorTurn
+                                    ? TextButton.styleFrom(
+                                        foregroundColor: dim,
+                                        minimumSize: const Size(48, 44),
+                                      )
+                                    : null;
                             return Align(
                               key: ObjectKey(l),
                               alignment: mine
@@ -3213,11 +4447,35 @@ class _PobiChatPageState extends State<PobiChatPage> {
                                           height: 1.5,
                                         ),
                                       ),
-                                    if (l.action != null)
+                                    if (l.action != null) ...[
+                                      if (isPriorTurn)
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 6),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.history_rounded,
+                                                size: 13,
+                                                color: dim,
+                                              ),
+                                              SizedBox(width: 4),
+                                              Text(
+                                                '이전 대화',
+                                                style: TextStyle(
+                                                  color: dim,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                       Wrap(
                                         spacing: 4,
                                         children: [
                                           TextButton(
+                                            style: priorBtnStyle,
                                             onPressed: sending
                                                 ? null
                                                 : l.action,
@@ -3225,6 +4483,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
                                           ),
                                           if (l.secondAction != null)
                                             TextButton(
+                                              style: priorBtnStyle,
                                               onPressed: sending
                                                   ? null
                                                   : l.secondAction,
@@ -3232,24 +4491,61 @@ class _PobiChatPageState extends State<PobiChatPage> {
                                             ),
                                         ],
                                       ),
-                                    if (l.rail)
+                                    ],
+                                    if (l.rail) ...[
+                                      if (isPriorTurn && l.action == null)
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 6),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.history_rounded,
+                                                size: 13,
+                                                color: dim,
+                                              ),
+                                              SizedBox(width: 4),
+                                              Text(
+                                                '이전 대화',
+                                                style: TextStyle(
+                                                  color: dim,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
                                       RailBookingEntry(
                                         desk: widget.desk,
-                                        initialOrigin: l.railJourney?.origin,
+                                        initialOrigin: l.railJourney?.origin ??
+                                            l.railPrefill?.origin,
                                         initialDestination:
-                                            l.railJourney?.destination,
-                                        initialDay: l.railJourney?.day,
-                                        initialStart: l.railJourney?.start,
-                                        initialEnd: l.railJourney?.end,
+                                            l.railJourney?.destination ??
+                                            l.railPrefill?.destination,
+                                        initialDay: l.railJourney?.day ??
+                                            l.railPrefill?.day,
+                                        initialStart: l.railJourney?.start ??
+                                            l.railPrefill?.start,
+                                        initialEnd: l.railJourney?.end ??
+                                            l.railPrefill?.end,
+                                        note: l.railPrefill == null
+                                            ? null
+                                            : railPrefillNote(l.railPrefill!),
+                                        requireExplicitPick:
+                                            l.railJourney == null,
                                       ),
+                                    ],
                                   ],
                                 ),
                               ),
                             );
                           },
+                            );
+                          },
                         ),
                 ),
-                if (plan || provider == ChatProvider.gemini || provider == ChatProvider.openclaw)
+                if (plan || provider == ChatProvider.gemini || provider == ChatProvider.openclaw || provider == ChatProvider.hub)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
@@ -3301,7 +4597,7 @@ class _PobiChatPageState extends State<PobiChatPage> {
                               ),
                           ],
                         ),
-                        if (widget.desk.paired && plan)
+                        if (widget.desk.paired && (plan || provider == ChatProvider.hub))
                           Padding(
                             padding: const EdgeInsets.only(bottom: 4),
                             child: Wrap(
@@ -3709,7 +5005,8 @@ class _ExploreSheetState extends State<_ExploreSheet> {
             ),
             const SizedBox(height: 12),
             for (final starter in const <(String, String)>[
-              ('🚌 단골 버스 배차·빈자리 감시', '단골 강릉 서울 금요일 18시 버스 배차 감시 등록해 줘'),
+              ('🤖 무료 AI · MCP 연결 · 사양 가이드 열기', '__open_ai_mcp_hub__'),
+              ('🚌 고속·시외버스 예매 · 배차 감시', '고속·시외버스 예매 화면 열어 줘'),
               ('🛒 예산 3만 원 집들이 장바구니 준비', '오늘의집에서 3만 원 이하 집들이 선물 후보 찾아서 장바구니 준비해 줘. 결제 전 확인해 줘'),
               ('🍽 강남역 저녁 모임 식당 빈자리', '이번 주 금요일 저녁 7시 강남역 4명 식당 빈자리 확인해 줘'),
               ('🔁 매일 아침 8시 브리핑 루틴', '내일 오전 서울에서 부산 가는 열차'),

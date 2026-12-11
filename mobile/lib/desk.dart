@@ -7,6 +7,8 @@ import 'dart:typed_data' show BytesBuilder;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+part 'browser_turn.dart';
+
 typedef Json = Map<String, dynamic>;
 
 const places = ['서울역', '부산역', '광화문'];
@@ -57,6 +59,45 @@ String? canonicalProductQuery(String raw) {
   return term;
 }
 
+bool isNetworkError(Object error) =>
+    error is SocketException ||
+    error is TimeoutException ||
+    error is HttpException ||
+    error is HandshakeException;
+
+/// Maps low-level transport exceptions to actionable, secret-free Korean guidance.
+String describeNetworkError(Object error, {String? host}) {
+  if (error is HandshakeException) {
+    final trimmed = (host ?? '').trim();
+    final pureHost = trimmed.isEmpty
+        ? ''
+        : (Uri.tryParse(trimmed.contains('://') ? trimmed : 'https://$trimmed')
+                  ?.host ??
+              trimmed.split(':').first)
+          .trim();
+    if (pureHost.isNotEmpty &&
+        RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$').hasMatch(pureHost)) {
+      return 'IP 주소 대신 Tailscale 도메인(https://...ts.net:포트)을 입력해 주세요. (HTTPS 인증서 불일치)';
+    }
+    return 'HTTPS 보안 인증서를 확인하지 못했어요. 맥에서 Tailscale 인증서를 갱신했는지 확인해 주세요.';
+  }
+  if (error is TimeoutException) {
+    return '맥 응답 시간이 초과됐어요. 휴대폰 Tailscale VPN이 켜져 있는지, 맥이 잠자기 상태가 아닌지 확인해 주세요.';
+  }
+  if (error is SocketException) {
+    final detail = '${error.message} ${error.osError?.message ?? ''}'.toLowerCase();
+    if (detail.contains('failed host lookup') ||
+        detail.contains('nodename nor servname') ||
+        detail.contains('no address associated')) {
+      return '맥 주소를 찾지 못했어요. 휴대폰 Tailscale 앱 VPN이 켜져 있는지 확인해 주세요.';
+    }
+    if (detail.contains('connection refused')) {
+      return '맥은 보이지만 포비 서버가 꺼져 있어요. 맥에서 서버를 실행해 주세요.';
+    }
+  }
+  return '맥에 연결할 수 없어요. 사설망 연결과 서버 주소를 확인해 주세요.';
+}
+
 class Problem implements Exception {
   const Problem(this.message, [this.status]);
   final String message;
@@ -70,6 +111,7 @@ abstract interface class Endpoint {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   });
 }
 
@@ -81,6 +123,7 @@ class PobiApi implements Endpoint {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     SecurityContext? ctx;
     if (kDebugMode) {
@@ -96,7 +139,7 @@ class PobiApi implements Endpoint {
       }
     }
     final client = HttpClient(context: ctx)
-      ..connectionTimeout = const Duration(seconds: 8);
+      ..connectionTimeout = const Duration(seconds: 12);
     Future<Json> request() async {
       final url = origin.resolve(path);
       final req = await client.openUrl(method, url);
@@ -105,6 +148,7 @@ class PobiApi implements Endpoint {
       if (token != null) {
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      headers?.forEach(req.headers.set);
       if (body != null) {
         req.headers.contentType = ContentType.json;
         final bytes = utf8.encode(jsonEncode(body));
@@ -153,10 +197,27 @@ class PobiApi implements Endpoint {
               path == '/v1/chat/openclaw/answer' ||
               path == '/v1/chat/openclaw/free' ||
               path == '/v1/chat/openclaw/agent' ||
+              path == '/v1/chat/hub/answer' ||
+              path == '/v1/chat/hub/free' ||
+              path == '/v1/chat/hub/agent' ||
+              path == '/v1/ops/eval' ||
+              path == '/v1/ops/eval_3000' ||
+              path == '/v1/delegations/create' ||
+              path == '/v1/delegations/run-now' ||
+              path == '/v1/delegations/run-due' ||
               path == '/v1/web-session/act' ||
               path == '/v1/mini-apps/generate'
           ? const Duration(minutes: 3)
+          : path == '/v1/receipts/parse'
+          ? const Duration(seconds: 60)
+          : path == '/v1/models/test' ||
+              path == '/v1/mcp/discover' ||
+              path == '/v1/mcp/approve' ||
+              path == '/v1/mcp/prepare'
+          ? const Duration(seconds: 45)
           : path == '/v1/dining/inquire' ||
+              path == '/v1/calendar/sync' ||
+              path == '/v1/calendar/ics' ||
               path == '/v1/web-session/open' ||
               path == '/v1/web-session/observe' ||
               path == '/v1/watches/check_now'
@@ -219,16 +280,18 @@ class NativeStore implements PrivateStore {
 class Task {
   Task(this.data);
   final Json data;
-  String get id => data['id'] as String;
-  String get kind => data['kind'] as String;
+  String get id => '${data['id'] ?? ''}';
+  String get kind => '${data['kind'] ?? ''}';
   String get target =>
-      data['target'] as String? ?? destinations[kind] ?? '대상 확인 필요';
-  String get state => data['state'] as String;
+      data['target'] is String
+          ? data['target'] as String
+          : destinations[kind] ?? '대상 확인 필요';
+  String get state => '${data['state'] ?? ''}';
   String get label => stateLabels[state] ?? '상태 확인 필요';
-  String get summary => data['summary'] as String;
-  String get updated => data['updated_at'] as String;
-  int get version => data['version'] as int;
-  Json? get approval => data['approval'] as Json?;
+  String get summary => '${data['summary'] ?? ''}';
+  String get updated => '${data['updated_at'] ?? ''}';
+  int get version => data['version'] is int ? data['version'] as int : 0;
+  Json? get approval => data['approval'] is Json ? data['approval'] as Json : null;
   bool get needsAttention =>
       {'needs_approval', 'needs_user', 'uncertain'}.contains(state);
   bool get closed => finalStates.contains(state);
@@ -315,6 +378,21 @@ class Desk extends ChangeNotifier {
       return const {};
     }
   }
+
+  static Future<String> loadUsbBootstrap() async {
+    try {
+      final raw = await NativeStore._bridge.invokeMapMethod<String, dynamic>('usbBootstrap');
+      return '${raw?['pair'] ?? ''}'.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> clearUsbBootstrap() async {
+    try {
+      await NativeStore._bridge.invokeMethod<dynamic>('clearUsbBootstrap');
+    } catch (_) {}
+  }
   final Endpoint api;
   final PrivateStore store;
   Json? _session;
@@ -328,10 +406,19 @@ class Desk extends ChangeNotifier {
   String? get deviceId => _session?['device_id'] as String?;
   String? get deviceLabel => _session?['label'] as String?;
   String? get lastSync => _session?['last_sync'] as String?;
-  String? get serverHost =>
-      _session == null ? null : Uri.parse(_session!['origin']).authority;
-  String? get serverPureHost =>
-      _session == null ? null : Uri.parse(_session!['origin']).host;
+  String? get serverHost {
+    final raw = _session?['origin'];
+    if (raw is! String || raw.isEmpty) return null;
+    final parsed = Uri.tryParse(raw);
+    return parsed?.authority;
+  }
+
+  String? get serverPureHost {
+    final raw = _session?['origin'];
+    if (raw is! String || raw.isEmpty) return null;
+    final parsed = Uri.tryParse(raw);
+    return parsed?.host;
+  }
   bool _proofAvailable = false;
   bool get registeredProof => _proofAvailable && _session?['proof_key'] != null;
   Future<void> _checkProof() async {
@@ -351,7 +438,12 @@ class Desk extends ChangeNotifier {
     _session = session;
   }
 
-  Future<Json> _call(String method, String path, [Json? body]) {
+  Future<Json> _call(
+    String method,
+    String path, [
+    Json? body,
+    Map<String, String>? headers,
+  ]) {
     final session = _session!;
     return api.call(
       serverAddress(session['origin']),
@@ -359,7 +451,31 @@ class Desk extends ChangeNotifier {
       '/v1/$path',
       token: session['token'],
       body: body,
+      headers: headers,
     );
+  }
+
+  Future<Json> _authCall(
+    String method,
+    String path, [
+    Json? body,
+    Map<String, String>? headers,
+  ]) async {
+    _requireChatPair();
+    final token = _session!['token'];
+    try {
+      return await _call(method, path, body, headers);
+    } on Problem catch (e) {
+      if (e.status == 401) {
+        // _run owns session writes. Retire only the credential that failed,
+        // after any in-flight receipt is durably saved.
+        while (busy) {
+          await (_idle ??= Completer<void>()).future;
+        }
+        if (_session?['token'] == token) await _run(() async => throw e);
+      }
+      rethrow;
+    }
   }
 
   void _requireChatPair() {
@@ -372,7 +488,7 @@ class Desk extends ChangeNotifier {
 
   Future<bool> chatPlanStatus() async {
     _requireChatPair();
-    final data = await _call('GET', 'chat/plan');
+    final data = await _authCall('GET', 'chat/plan');
     if (data['connected'] is! bool) throw const Problem('구독 연결 상태를 확인하지 못했어요.');
     chatWelcomePending =
         data['connected'] == true && data['welcomePending'] == true;
@@ -381,18 +497,18 @@ class Desk extends ChangeNotifier {
 
   Future<void> acknowledgeChatWelcome() async {
     _requireChatPair();
-    await _call('POST', 'chat/welcome', {});
+    await _authCall('POST', 'chat/welcome', {});
     chatWelcomePending = false;
   }
 
   Future<void> connectChatPlan() async {
     _requireChatPair();
-    await _call('POST', 'chat/connect', {});
+    await _authCall('POST', 'chat/connect', {});
   }
 
   Future<void> disconnectChatPlan() async {
     _requireChatPair();
-    final data = await _call('POST', 'chat/disconnect', {});
+    final data = await _authCall('POST', 'chat/disconnect', {});
     if (data['revocationConfirmed'] != true) {
       throw const Problem('기기의 연결을 해제했어요. ChatGPT 설정에서도 포비의 접근 권한을 확인해 주세요.');
     }
@@ -402,7 +518,7 @@ class Desk extends ChangeNotifier {
     _requireChatPair();
     final session = _session;
     final revision = ++_geminiStatusRevision;
-    final data = await _call('GET', 'chat/gemini/plan');
+    final data = await _authCall('GET', 'chat/gemini/plan');
     if (!identical(session, _session)) throw const Problem('맥 연결이 바뀌었어요.');
     if (data['connected'] is! bool) {
       throw const Problem('Gemini 연결 상태를 확인하지 못했어요.');
@@ -420,19 +536,19 @@ class Desk extends ChangeNotifier {
 
   Future<void> connectGeminiPlan() async {
     _requireChatPair();
-    await _call('POST', 'chat/gemini/connect', {});
+    await _authCall('POST', 'chat/gemini/connect', {});
   }
 
   Future<void> disconnectGeminiPlan() async {
     _requireChatPair();
-    await _call('POST', 'chat/gemini/disconnect', {});
+    await _authCall('POST', 'chat/gemini/disconnect', {});
     _geminiStatusRevision++;
     geminiPlanLabel = null;
   }
 
   Future<bool> openclawPlanStatus() async {
     _requireChatPair();
-    final data = await _call('GET', 'chat/openclaw/plan');
+    final data = await _authCall('GET', 'chat/openclaw/plan');
     if (data['connected'] is! bool) {
       throw const Problem('OpenClaw 연결 상태를 확인하지 못했어요.');
     }
@@ -441,13 +557,227 @@ class Desk extends ChangeNotifier {
 
   Future<void> connectOpenclawPlan() async {
     _requireChatPair();
-    await _call('POST', 'chat/openclaw/connect', {});
+    await _authCall('POST', 'chat/openclaw/connect', {});
   }
 
   Future<void> disconnectOpenclawPlan() async {
     _requireChatPair();
-    await _call('POST', 'chat/openclaw/disconnect', {});
+    await _authCall('POST', 'chat/openclaw/disconnect', {});
   }
+
+  Future<bool> hubPlanStatus() async {
+    _requireChatPair();
+    final data = await _authCall('GET', 'chat/hub/plan');
+    if (data['connected'] is! bool) {
+      throw const Problem('AI 허브 연결 상태를 확인하지 못했어요.');
+    }
+    return data['connected'] as bool;
+  }
+
+  Future<Json> modelsStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'models');
+  }
+
+  Future<Json> modelsUpdateConfig(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'models/config', body);
+  }
+
+  Future<Json> modelsUpsertCustom(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'models/custom', body);
+  }
+
+  Future<Json> modelsDeleteCustom(String id) {
+    _requireChatPair();
+    return _authCall('POST', 'models/delete', {'id': id});
+  }
+
+  Future<Json> modelsTest(String id) {
+    _requireChatPair();
+    return _authCall('POST', 'models/test', {'id': id});
+  }
+
+  Future<Json> mcpStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'mcp');
+  }
+
+  Future<Json> mcpPrepare(String prompt) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/prepare', {'prompt': prompt});
+  }
+
+  Future<Json> mcpRegister(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/register', body);
+  }
+
+  Future<Json> mcpDelete(String id) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/delete', {'id': id});
+  }
+
+  Future<Json> mcpDiscover(String id) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/discover', {'id': id});
+  }
+
+  Future<Json> mcpToggleStdio(String id, bool enabled) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/stdio-toggle', {'id': id, 'enabled': enabled});
+  }
+
+  /// [scope] is 'once', 'hour' or 'always'. The server refuses a standing scope for send/delete-shaped tools.
+  Future<Json> mcpApprove(String callId, bool approved, {String scope = 'once'}) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/approve', {
+      'call_id': callId,
+      'approved': approved,
+      if (approved && scope != 'once') 'scope': scope,
+    });
+  }
+
+  Future<Json> mcpRevokeRule(String id) {
+    _requireChatPair();
+    return _authCall('POST', 'mcp/rule-revoke', {'id': id});
+  }
+
+  Future<Json> calendarStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'calendar');
+  }
+
+  Future<Json> calendarSaveIcs(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'calendar/ics', body);
+  }
+
+  Future<Json> calendarSyncNow() {
+    _requireChatPair();
+    return _authCall('POST', 'calendar/sync', const <String, dynamic>{});
+  }
+
+  Future<Json> calendarStartOAuth(String clientId) {
+    _requireChatPair();
+    return _authCall('POST', 'calendar/oauth-start', {'client_id': clientId});
+  }
+
+  Future<Json> calendarCreateEvent(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'calendar/create-event', body);
+  }
+
+  Future<Json> receiptParse(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'receipts/parse', body);
+  }
+
+  Future<Json> receiptApply(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'receipts/apply', body);
+  }
+
+  Future<Json> telegramStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'telegram');
+  }
+
+  Future<Json> telegramConfigure(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'telegram/config', body);
+  }
+
+  Future<Json> opsStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'ops/status');
+  }
+
+  Future<Json> opsAdvisor(String prompt) {
+    _requireChatPair();
+    return _authCall('POST', 'ops/advisor', {'prompt': prompt});
+  }
+
+  Future<Json> opsRunEval() {
+    _requireChatPair();
+    return _authCall('POST', 'ops/eval', const <String, dynamic>{});
+  }
+
+  Future<Json> opsRunEval3000({
+    bool run = true,
+    int offset = 0,
+    int limit = 50,
+    String query = '',
+    String category = '',
+    String provider = '',
+  }) {
+    _requireChatPair();
+    return _authCall('POST', 'ops/eval_3000', {
+      'run': run,
+      'offset': offset,
+      'limit': limit,
+      'query': query,
+      'category': category,
+      'provider': provider,
+    });
+  }
+
+  Future<Json> memorySearch(String q, {int limit = 10}) {
+    _requireChatPair();
+    return _authCall('POST', 'memory/search', {'q': q, 'limit': limit});
+  }
+
+  Future<Json> memoryDream() {
+    _requireChatPair();
+    return _authCall('POST', 'memory/dream', const <String, dynamic>{});
+  }
+
+  Future<Json> delegationsStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'delegations');
+  }
+
+  Future<Json> delegationsCreate(Json body) {
+    _requireChatPair();
+    return _authCall('POST', 'delegations/create', body);
+  }
+
+  Future<Json> delegationsRunNow(String batchId) {
+    _requireChatPair();
+    return _authCall('POST', 'delegations/run-now', {'batch_id': batchId});
+  }
+
+  Future<Json> delegationsApprove(String batchId, String taskId, bool approved) {
+    _requireChatPair();
+    return _authCall('POST', 'delegations/approve', {
+      'batch_id': batchId,
+      'task_id': taskId,
+      'approved': approved,
+    });
+  }
+
+  Future<Json> delegationsCancel(String batchId) {
+    _requireChatPair();
+    return _authCall('POST', 'delegations/cancel', {'batch_id': batchId});
+  }
+
+  Future<Json> delegationsSetStyle(String workStyle) {
+    _requireChatPair();
+    return _authCall('POST', 'delegations/style', {'work_style': workStyle});
+  }
+
+  Future<String> hubAnswer({
+    required String topic,
+    required String intent,
+    Json? journey,
+    List<String>? selection,
+  }) => _modelAnswer('hub', topic, intent, journey, selection);
+
+  Future<String> hubFree({
+    required String prompt,
+    List<Json> history = const [],
+  }) => _freeAnswer('hub', prompt, history);
 
   Future<String> chatAnswer({
     required String topic,
@@ -494,14 +824,16 @@ class Desk extends ChangeNotifier {
     final path = switch (providerName) {
       'gemini' => 'chat/gemini/free',
       'openclaw' => 'chat/openclaw/free',
+      'hub' => 'chat/hub/free',
       _ => 'chat/free',
     };
     final label = switch (providerName) {
       'gemini' => 'Gemini',
       'openclaw' => 'OpenClaw',
+      'hub' => 'AI 허브',
       _ => 'ChatGPT',
     };
-    final data = await _call('POST', path, {
+    final data = await _authCall('POST', path, {
       'prompt': prompt,
       if (history.isNotEmpty) 'history': history,
       'confirm_external': true,
@@ -524,14 +856,16 @@ class Desk extends ChangeNotifier {
     final path = switch (active) {
       'gemini' => 'chat/gemini/agent',
       'openclaw' => 'chat/openclaw/agent',
+      'hub' => 'chat/hub/agent',
       _ => 'chat/agent',
     };
     final label = switch (active) {
       'gemini' => 'Gemini',
       'openclaw' => 'OpenClaw',
+      'hub' => 'AI 허브',
       _ => 'ChatGPT',
     };
-    final data = await _call('POST', path, {
+    final data = await _authCall('POST', path, {
       'prompt': prompt,
       if (history.isNotEmpty) 'history': history,
       'confirm_external': true,
@@ -555,23 +889,23 @@ class Desk extends ChangeNotifier {
         operation == 'progress' ||
         operation == 'sites';
     return isGet
-        ? _call('GET', 'web-session/$operation')
-        : _call('POST', 'web-session/$operation', body ?? const <String, dynamic>{});
+        ? _authCall('GET', 'web-session/$operation')
+        : _authCall('POST', 'web-session/$operation', body ?? const <String, dynamic>{});
   }
 
   Future<Json> briefingToday() {
     _requireChatPair();
-    return _call('GET', 'briefing/today');
+    return _authCall('GET', 'briefing/today');
   }
 
   Future<Json> dismissBriefing() {
     _requireChatPair();
-    return _call('POST', 'briefing/dismiss', const <String, dynamic>{});
+    return _authCall('POST', 'briefing/dismiss', const <String, dynamic>{});
   }
 
   Future<Json> updateBriefingConfig(Json body) {
     _requireChatPair();
-    return _call('POST', 'briefing/config', body);
+    return _authCall('POST', 'briefing/config', body);
   }
 
   static Future<bool> canOpenRemoteScreen() async {
@@ -595,13 +929,28 @@ class Desk extends ChangeNotifier {
     }
   }
 
-  static Future<void> openFinanceDocuments() async {
+  static Future<bool> openFinanceDocuments() async {
     try {
       await NativeStore._bridge.invokeMethod<void>('openFinanceDocuments');
+      return true;
     } on PlatformException {
-      // Ignore if host lacks finance document viewer.
+      return false;
     } on MissingPluginException {
-      // Ignore in headless widget tests.
+      return false;
+    }
+  }
+
+  static Future<Json?> pickReceiptDocument(String kind) async {
+    try {
+      final raw = await NativeStore._bridge.invokeMethod<dynamic>('pickReceiptDocument', kind);
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry('$k', v));
+      }
+      return null;
+    } on PlatformException catch (e) {
+      throw Problem(e.message ?? '영수증 파일을 불러오지 못했어요.');
+    } on MissingPluginException {
+      return null;
     }
   }
 
@@ -625,29 +974,80 @@ class Desk extends ChangeNotifier {
     }
   }
 
+  static Future<bool> openKakaoMap({required String query}) async {
+    final clean = query.trim();
+    if (clean.isEmpty) return false;
+    final clipped = clean.length <= 80 ? clean : clean.substring(0, 80);
+    try {
+      return await NativeStore._bridge.invokeMethod<bool>('openKakaoMap', {
+            'query': clipped,
+          }) ==
+          true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> openPayCompanion(String method) async {
+    const allowed = {'naver_pay', 'kakao_pay', 'toss_pay'};
+    if (!allowed.contains(method)) return false;
+    try {
+      return await NativeStore._bridge.invokeMethod<bool>('openPayCompanion', {
+            'method': method,
+          }) ==
+          true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  static Future<bool> shareText(String text, {String? subject}) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    final clipped = clean.length <= 4000 ? clean : clean.substring(0, 4000);
+    try {
+      final ok = await NativeStore._bridge.invokeMethod<bool>('shareText', {
+        'text': clipped,
+        if (subject != null && subject.trim().isNotEmpty)
+          'subject': subject.trim(),
+      });
+      if (ok == true) return true;
+    } on PlatformException {
+      // Fallback to clipboard below.
+    } on MissingPluginException {
+      // Fallback to clipboard below in headless/unit test hosts.
+    }
+    await Clipboard.setData(ClipboardData(text: clipped));
+    return false;
+  }
+
   Future<Json> memoryPrefs() {
     _requireChatPair();
-    return _call('GET', 'memory/prefs');
+    return _authCall('GET', 'memory/prefs');
   }
 
   Future<Json> saveMemoryPrefs(Json body) {
     _requireChatPair();
-    return _call('POST', 'memory/prefs', body);
+    return _authCall('POST', 'memory/prefs', body);
   }
 
   Future<Json> watchesList() {
     _requireChatPair();
-    return _call('GET', 'watches/list');
+    return _authCall('GET', 'watches/list');
   }
 
   Future<Json> watchAction(String operation, Json body) {
     _requireChatPair();
-    return _call('POST', 'watches/$operation', body);
+    return _authCall('POST', 'watches/$operation', body);
   }
 
   Future<Json> miniAppsList() {
     _requireChatPair();
-    return _call('GET', 'mini-apps');
+    return _authCall('GET', 'mini-apps');
   }
 
   Future<Json> miniAppGenerate({
@@ -657,7 +1057,7 @@ class Desk extends ChangeNotifier {
     bool pinned = false,
   }) {
     _requireChatPair();
-    return _call('POST', 'mini-apps/generate', {
+    return _authCall('POST', 'mini-apps/generate', {
       if (templateId != null && templateId.isNotEmpty) 'template_id': templateId,
       if (prompt != null && prompt.isNotEmpty) 'prompt': prompt,
       if (provider != null && provider.isNotEmpty) 'provider': provider,
@@ -667,7 +1067,7 @@ class Desk extends ChangeNotifier {
 
   Future<Json> miniAppUpdateState(String id, {Json? state, bool? pinned}) {
     _requireChatPair();
-    return _call('POST', 'mini-apps/state', {
+    return _authCall('POST', 'mini-apps/state', {
       'id': id,
       if (state != null) 'state': state,
       if (pinned != null) 'pinned': pinned,
@@ -676,20 +1076,30 @@ class Desk extends ChangeNotifier {
 
   Future<Json> miniAppDelete(String id) {
     _requireChatPair();
-    return _call('POST', 'mini-apps/delete', {'id': id});
+    return _authCall('POST', 'mini-apps/delete', {'id': id});
   }
 
   Future<Json> miniAppExportTemplate(String id) {
     _requireChatPair();
-    return _call('POST', 'mini-apps/export-template', {'id': id});
+    return _authCall('POST', 'mini-apps/export-template', {'id': id});
   }
 
   Future<Json> miniAppImportTemplate(Json template, {bool pinned = false}) {
     _requireChatPair();
-    return _call('POST', 'mini-apps/import-template', {
+    return _authCall('POST', 'mini-apps/import-template', {
       'template': template,
       if (pinned) 'pinned': true,
     });
+  }
+
+  Future<Json> notificationsStatus() {
+    _requireChatPair();
+    return _authCall('GET', 'notifications');
+  }
+
+  Future<Json> notificationsAction(String operation, [Json body = const {}]) {
+    _requireChatPair();
+    return _authCall('POST', 'notifications/$operation', body);
   }
 
   Future<String> _modelAnswer(
@@ -703,14 +1113,16 @@ class Desk extends ChangeNotifier {
     final path = switch (providerName) {
       'gemini' => 'chat/gemini/answer',
       'openclaw' => 'chat/openclaw/answer',
+      'hub' => 'chat/hub/answer',
       _ => 'chat/answer',
     };
     final label = switch (providerName) {
       'gemini' => 'Gemini',
       'openclaw' => 'OpenClaw',
+      'hub' => 'AI 허브',
       _ => 'ChatGPT',
     };
-    final data = await _call('POST', path, {
+    final data = await _authCall('POST', path, {
       'topic': topic,
       'intent': intent,
       if (selection != null) 'selection': selection,
@@ -874,7 +1286,7 @@ class Desk extends ChangeNotifier {
     String destination,
   ) async {
     if (!paired) throw const Problem('시간표를 보려면 홈에서 맥을 먼저 연결해 주세요.');
-    return _call('POST', 'rail/trains', {
+    return _authCall('POST', 'rail/trains', {
       'day': day,
       'start': start,
       'end': end,
@@ -901,6 +1313,7 @@ class Desk extends ChangeNotifier {
   }
 
   Completer<void>? _idle;
+  String? _pairingHost;
   Future<bool> _run(Future<void> Function() work) async {
     if (busy) return false;
     busy = true;
@@ -910,19 +1323,18 @@ class Desk extends ChangeNotifier {
       await work();
       return true;
     } catch (e) {
-      if (e is Problem && e.status == 401 && paired) {
-        try {
-          await _forget();
-        } catch (_) {
-          storageBlocked = true;
+      if (e is Problem && e.status == 401) {
+        if (paired) {
+          try {
+            await _forget();
+          } catch (_) {
+            storageBlocked = true;
+          }
         }
         error = '이 기기의 등록이 해제됐어요. 맥에서 새 등록 코드를 받아 주세요.';
-      } else if (e is SocketException ||
-          e is TimeoutException ||
-          e is HttpException ||
-          e is HandshakeException) {
+      } else if (isNetworkError(e)) {
         online = false;
-        error = '맥에 연결할 수 없어요. 사설망 연결과 서버 주소를 확인해 주세요.';
+        error = describeNetworkError(e, host: _pairingHost ?? serverPureHost);
       } else if (e is PlatformException) {
         error = e.message ?? '기기 보안 기능을 사용할 수 없어요.';
       } else if (e is Problem) {
@@ -933,6 +1345,7 @@ class Desk extends ChangeNotifier {
       return false;
     } finally {
       busy = false;
+      _pairingHost = null;
       _idle?.complete();
       _idle = null;
       notifyListeners();
@@ -942,7 +1355,27 @@ class Desk extends ChangeNotifier {
   Future<bool> start() => _run(() async {
     try {
       final data = await store.read();
-      _session = data == null ? null : jsonDecode(data) as Json;
+      if (data == null || data.trim().isEmpty) {
+        _session = null;
+      } else {
+        try {
+          final decoded = jsonDecode(data);
+          if (decoded is Json &&
+              decoded['origin'] is String &&
+              decoded['token'] is String) {
+            _session = decoded;
+          } else {
+            await store.clear();
+            _session = null;
+          }
+        } on FormatException {
+          await store.clear();
+          _session = null;
+        } on TypeError {
+          await store.clear();
+          _session = null;
+        }
+      }
       storageBlocked = false;
     } catch (_) {
       storageBlocked = true;
@@ -962,6 +1395,7 @@ class Desk extends ChangeNotifier {
     String label,
   ) => _run(() async {
     final origin = serverAddress(address);
+    _pairingHost = origin.host;
     if (storageBlocked) throw const Problem('보안 저장소를 먼저 열어 주세요.');
     if (code.trim().isEmpty || label.trim().isEmpty) {
       throw const Problem('등록 코드와 이 기기의 이름을 입력해 주세요.');
@@ -1142,8 +1576,15 @@ class Desk extends ChangeNotifier {
     return (coupang: coupang, toss: toss);
   }
 
-  Map<String, String> get _pendingSearches =>
-      Map<String, String>.from(_session?['pending_product_searches'] ?? {});
+  Map<String, String> get _pendingSearches {
+    final raw = _session?['pending_product_searches'];
+    if (raw is! Map) return <String, String>{};
+    return {
+      for (final entry in raw.entries)
+        if (entry.key is String && entry.value is String)
+          entry.key as String: entry.value as String,
+    };
+  }
 
   ({String key, String query})? get pendingProductSearch {
     final entry = _pendingSearches.entries.lastOrNull;
@@ -1195,23 +1636,8 @@ class Desk extends ChangeNotifier {
     return pair;
   }
 
-  Future<Json> _productRead(String method, String path, [Json? body]) async {
-    _requireChatPair();
-    final token = _session!['token'];
-    try {
-      return await _call(method, path, body);
-    } on Problem catch (e) {
-      if (e.status == 401) {
-        // _run owns session writes. Retire only the credential that failed,
-        // after any in-flight receipt is durably saved.
-        while (busy) {
-          await (_idle ??= Completer<void>()).future;
-        }
-        if (_session?['token'] == token) await _run(() async => throw e);
-      }
-      rethrow;
-    }
-  }
+  Future<Json> _productRead(String method, String path, [Json? body]) =>
+      _authCall(method, path, body);
 
   Future<Json> searchProductWeb(String query) {
     _requireChatPair();
@@ -1331,11 +1757,17 @@ class Desk extends ChangeNotifier {
       final readyPayload = await _call('GET', 'readiness');
       final rows = readyPayload['items'];
       readiness = rows is List ? rows.whereType<Json>().toList() : [];
-    } on Problem catch (_) {}
+    } on Exception {
+      readiness = [];
+    }
     online = true;
   }
 
   Future<bool> loadDevices() => _run(_devices);
+
+  /// Drops this phone's stored Mac session without calling the Mac.
+  /// For a Mac that no longer answers, where server-side revoke is impossible.
+  Future<bool> forgetThisPhone() => _run(_forget);
   Future<bool> revoke(String id) => _run(() async {
     await _call('POST', 'devices/$id/revoke', {});
     if (id == deviceId) {

@@ -51,6 +51,7 @@ class _SearchApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path == '/v1/repurchase/owner/display-preview') {
       expect(body?['first'], {

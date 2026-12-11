@@ -1,7 +1,6 @@
 """Private, manually confirmed checkout comparisons for the owner's planned groceries."""
 import hashlib
 import json
-import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,16 +10,17 @@ from uuid import UUID
 from ledger import LedgerError
 from repurchase_price import MAX_AGE
 from repurchase_store import prepare_private_file
+from shared_store import harden_wal_sidecars, open_wal_sqlite
 
 STORES = ("coupang", "kurly", "naver")
 AMOUNTS = ("items_total", "coupon", "shipping", "extra")
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS baskets (id TEXT PRIMARY KEY, record TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS grocery_writes (
+_SCHEMA_STATEMENTS = (
+    "CREATE TABLE IF NOT EXISTS baskets (id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS grocery_writes (
     basket TEXT NOT NULL REFERENCES baskets(id), version INTEGER NOT NULL,
     digest TEXT NOT NULL, PRIMARY KEY(basket,version)
-);
-"""
+)""",
+)
 
 
 def _fields(body, required, optional=()):
@@ -247,64 +247,76 @@ class Grocery:
         self.path = Path(path)
         self.clock = clock or (lambda: datetime.now(UTC))
         prepare_private_file(self.path)
-        with closing(sqlite3.connect(self.path, timeout=10)) as db:
-            db.executescript(_SCHEMA)
+        with closing(open_wal_sqlite(self.path)) as db:
+            table_count = db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('baskets', 'grocery_writes')"
+            ).fetchone()[0]
+            if table_count < 2:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    for stmt in _SCHEMA_STATEMENTS:
+                        db.execute(stmt)
+            harden_wal_sidecars(self.path)
 
     def run(self, action, body):
         if action not in ("list", "create", "quote", "actual"):
             raise LedgerError(404, "장바구니 작업을 찾지 못했어요.")
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN" if action == "list" else "BEGIN IMMEDIATE")
-            now = self.clock().astimezone(UTC).isoformat()
-            if action == "list":
-                _fields(body, (), ("before",))
-                before = body.get("before", 9223372036854775807)
-                if type(before) is not int or not 0 < before <= 9223372036854775807:
-                    raise LedgerError(400, "장보기 목록 위치를 확인해 주세요.")
-                rows = db.execute("SELECT rowid,record FROM baskets WHERE rowid < ? ORDER BY rowid DESC LIMIT 13",
-                                  (before,)).fetchall()
-                page = {"baskets": [_view(json.loads(row[1]), now) for row in rows[:12]]}
-                if len(rows) > 12:
-                    page["next_before"] = rows[11][0]
-                return page
-            if not isinstance(body, dict) or not isinstance(body.get("id"), str):
-                raise LedgerError(400, "장바구니 번호를 확인하세요.")
-            key = body["id"]
+        with closing(open_wal_sqlite(self.path)) as db:
             try:
-                if str(UUID(key)) != key:
-                    raise ValueError
-            except ValueError:
-                raise LedgerError(400, "장바구니 번호를 확인하세요.") from None
-            version = 0 if action == "create" else _integer(body.get("version"), "버전", 1)
-            digest = hashlib.sha256(json.dumps([action, body], sort_keys=True).encode()).hexdigest()
-            row = db.execute("SELECT record FROM baskets WHERE id=?", (key,)).fetchone()
-            record = json.loads(row[0]) if row else None
-            replay = db.execute("SELECT digest FROM grocery_writes WHERE basket=? AND version=?",
-                                (key, version)).fetchone()
-            if replay:
-                if replay[0] == digest:
+                with db:
+                    db.execute("BEGIN" if action == "list" else "BEGIN IMMEDIATE")
+                    harden_wal_sidecars(self.path)
+                    now = self.clock().astimezone(UTC).isoformat()
+                    if action == "list":
+                        _fields(body, (), ("before",))
+                        before = body.get("before", 9223372036854775807)
+                        if type(before) is not int or not 0 < before <= 9223372036854775807:
+                            raise LedgerError(400, "장보기 목록 위치를 확인해 주세요.")
+                        rows = db.execute("SELECT rowid,record FROM baskets WHERE rowid < ? ORDER BY rowid DESC LIMIT 13",
+                                          (before,)).fetchall()
+                        page = {"baskets": [_view(json.loads(row[1]), now) for row in rows[:12]]}
+                        if len(rows) > 12:
+                            page["next_before"] = rows[11][0]
+                        return page
+                    if not isinstance(body, dict) or not isinstance(body.get("id"), str):
+                        raise LedgerError(400, "장바구니 번호를 확인하세요.")
+                    key = body["id"]
+                    try:
+                        if str(UUID(key)) != key:
+                            raise ValueError
+                    except ValueError:
+                        raise LedgerError(400, "장바구니 번호를 확인하세요.") from None
+                    version = 0 if action == "create" else _integer(body.get("version"), "버전", 1)
+                    digest = hashlib.sha256(json.dumps([action, body], sort_keys=True).encode()).hexdigest()
+                    row = db.execute("SELECT record FROM baskets WHERE id=?", (key,)).fetchone()
+                    record = json.loads(row[0]) if row else None
+                    replay = db.execute("SELECT digest FROM grocery_writes WHERE basket=? AND version=?",
+                                        (key, version)).fetchone()
+                    if replay:
+                        if replay[0] == digest:
+                            return _view(record, now)
+                        raise LedgerError(409, "다른 변경이 저장됐어요. 최신 장바구니를 확인하세요.")
+                    if action == "create":
+                        record = _plan(body, now)
+                        db.execute("INSERT INTO baskets VALUES (?,?)", (key, json.dumps(record)))
+                    else:
+                        if not record:
+                            raise LedgerError(404, "장바구니를 찾지 못했어요.")
+                        if version != record["version"]:
+                            raise LedgerError(409, "최신 장바구니를 다시 열어 주세요.")
+                        if action == "quote":
+                            if record["actual"]:
+                                raise LedgerError(409, "실제 주문을 기록한 뒤에는 구매 전 주문서를 바꿀 수 없어요.")
+                            quote = _quote(body, now)
+                            if quote["store"] in record["quotes"] and "checked_at" not in body:
+                                raise LedgerError(400, "견적을 갱신하려면 주문서를 다시 확인한 시각이 필요해요.")
+                            record["quotes"][quote["store"]] = quote
+                        else:
+                            record["actual"] = _actual(body, record, now)
+                            record["frozen_at"] = record["frozen_at"] or now
+                        record["version"] += 1
+                        db.execute("UPDATE baskets SET record=? WHERE id=?", (json.dumps(record), key))
+                    db.execute("INSERT INTO grocery_writes VALUES(?,?,?)", (key, version, digest))
                     return _view(record, now)
-                raise LedgerError(409, "다른 변경이 저장됐어요. 최신 장바구니를 확인하세요.")
-            if action == "create":
-                record = _plan(body, now)
-                db.execute("INSERT INTO baskets VALUES (?,?)", (key, json.dumps(record)))
-            else:
-                if not record:
-                    raise LedgerError(404, "장바구니를 찾지 못했어요.")
-                if version != record["version"]:
-                    raise LedgerError(409, "최신 장바구니를 다시 열어 주세요.")
-                if action == "quote":
-                    if record["actual"]:
-                        raise LedgerError(409, "실제 주문을 기록한 뒤에는 구매 전 주문서를 바꿀 수 없어요.")
-                    quote = _quote(body, now)
-                    if quote["store"] in record["quotes"] and "checked_at" not in body:
-                        raise LedgerError(400, "견적을 갱신하려면 주문서를 다시 확인한 시각이 필요해요.")
-                    record["quotes"][quote["store"]] = quote
-                else:
-                    record["actual"] = _actual(body, record, now)
-                    record["frozen_at"] = record["frozen_at"] or now
-                record["version"] += 1
-                db.execute("UPDATE baskets SET record=? WHERE id=?", (json.dumps(record), key))
-            db.execute("INSERT INTO grocery_writes VALUES(?,?,?)", (key, version, digest))
-            return _view(record, now)
+            finally:
+                harden_wal_sidecars(self.path)

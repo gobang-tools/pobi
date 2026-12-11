@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +27,7 @@ CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 PORT = 9335
 CONNECT_HINT = "맥에서 포비 전용 Chrome으로 공식 신청서를 열어 주세요."
 REVIEW_HINT = "맥에서 해당 행사의 신청서와 입력값, 마지막 제출 버튼을 확인해 주세요."
+ATTACH_HINT = "맥 전용 Chrome 사용 차례를 받지 못했어요. 잠시 뒤 다시 시도해 주세요."
 UNKNOWN_HINT = (
     "제출 결과를 확인할 수 없습니다. 공식 사이트의 접수 내역을 확인해 주세요."
 )
@@ -34,6 +36,15 @@ WAIT_MS = 4000
 
 class NeedsUser(ValueError):
     """Safe, owner-facing message. Never include the raw browser exception."""
+
+
+def _resolve_base(base_dir: Path | None = None) -> Path:
+    return BASE if base_dir is None else Path(base_dir)
+
+
+def _require_darwin() -> None:
+    if sys.platform != "darwin":
+        raise NeedsUser("행사 브라우저 자동 실행은 macOS(darwin) 환경에서만 지원됩니다.")
 
 
 def _official_url(value):
@@ -74,10 +85,11 @@ def _private_dir(path):
         raise NeedsUser("맥의 포비 전용 Chrome 프로필 권한을 확인해 주세요.")
 
 
-def _key():
-    _private_dir(BASE)
+def _key(base_dir: Path | None = None):
+    root = _resolve_base(base_dir)
+    _private_dir(root)
     fd = os.open(
-        BASE / "fingerprint.key", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        root / "fingerprint.key", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
     )
     with os.fdopen(fd, "r+b") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -95,9 +107,10 @@ def _key():
         return key
 
 
-def _listeners():
+def _listeners(port: int = PORT):
+    _require_darwin()
     run = subprocess.run(
-        ["/usr/sbin/lsof", "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN", "-Fpn"],
+        ["/usr/sbin/lsof", "-nP", f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-Fpn"],
         capture_output=True,
         timeout=3,
         check=False,
@@ -113,9 +126,38 @@ def _listeners():
     ]
 
 
-def _owns_port():
+def _attached_lease_ok(root: Path, port: int) -> bool:
+    """An existing Chrome on ``port`` that runs this data folder's own profile."""
+    if not port:
+        return False
     try:
-        pid = (BASE / "chrome.pid").read_text().strip()
+        listeners = _listeners(port)
+        if (
+            len(listeners) != 2
+            or not listeners[0].startswith("p")
+            or not listeners[0][1:].isdecimal()
+            or listeners[1] != f"n127.0.0.1:{int(port)}"
+        ):
+            return False
+        cmd = subprocess.check_output(
+            ["/bin/ps", "-p", listeners[0][1:], "-o", "command="], timeout=3
+        ).decode(errors="ignore")
+    except (OSError, subprocess.SubprocessError, NeedsUser):
+        return False
+    profiles = {str(root / "profile"), str((root / "profile").resolve())}
+    has_profile = any(
+        re.search(rf"(?:^|\s)--user-data-dir={re.escape(p)}(?:\s|$)", cmd)
+        for p in profiles
+    )
+    has_port = re.search(rf"(?:^|\s)--remote-debugging-port={int(port)}(?:\s|$)", cmd)
+    return bool(has_profile and has_port)
+
+
+def _owns_port(base_dir: Path | None = None):
+    _require_darwin()
+    root = _resolve_base(base_dir)
+    try:
+        pid = (root / "chrome.pid").read_text().strip()
         return (
             pid.isdecimal()
             and _listeners() == [f"p{pid}", f"n127.0.0.1:{PORT}"]
@@ -133,14 +175,21 @@ def _owns_port():
 
 
 @contextmanager
-def _browser():
-    if not _owns_port():
-        raise NeedsUser(CONNECT_HINT)
+def _browser(base_dir: Path | None = None, *, attach_port: int | None = None):
+    _require_darwin()
+    root = _resolve_base(base_dir)
+    port = PORT if attach_port is None else int(attach_port)
+    if attach_port is not None:
+        owns = _attached_lease_ok(root, port)
+    else:
+        owns = _owns_port() if base_dir is None else _owns_port(base_dir=root)
+    if not owns:
+        raise NeedsUser(ATTACH_HINT if attach_port is not None else CONNECT_HINT)
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(
-            f"http://127.0.0.1:{PORT}", timeout=WAIT_MS
+            f"http://127.0.0.1:{port}", timeout=WAIT_MS
         )
         session = browser.new_browser_cdp_session()
         try:
@@ -148,9 +197,12 @@ def _browser():
         finally:
             session.detach()
         if (
-            f"--user-data-dir={BASE / 'profile'}" not in args
+            not (
+                f"--user-data-dir={root / 'profile'}" in args
+                or f"--user-data-dir={(root / 'profile').resolve()}" in args
+            )
             or "--remote-debugging-address=127.0.0.1" not in args
-            or f"--remote-debugging-port={PORT}" not in args
+            or f"--remote-debugging-port={port}" not in args
             or len(browser.contexts) != 1
         ):
             raise NeedsUser(CONNECT_HINT)
@@ -158,20 +210,33 @@ def _browser():
         yield browser.contexts[0]
 
 
-def open_form(event):
+def open_form(event, *, base_dir: Path | None = None, attach_port: int | None = None):
+    _require_darwin()
+    root = _resolve_base(base_dir)
     url = _official_url(event.get("form_url") if isinstance(event, dict) else event)
+    if attach_port is not None:
+        # Attach-only: another process owns this Chrome; never launch one here.
+        try:
+            with _browser(base_dir=root, attach_port=attach_port) as context:
+                _open_in_context(context, url)
+        except NeedsUser:
+            raise
+        except Exception:  # noqa: BLE001 - browser exceptions can contain owner-entered values.
+            raise NeedsUser(ATTACH_HINT) from None
+        return
     try:
-        _private_dir(BASE)
-        _private_dir(BASE / "profile")
-        with (BASE / "launch.lock").open("a") as lock:
+        _private_dir(root)
+        _private_dir(root / "profile")
+        with (root / "launch.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if not _owns_port():
+            owns = _owns_port() if base_dir is None else _owns_port(base_dir=root)
+            if not owns:
                 if _listeners() or not CHROME.is_file():
                     raise NeedsUser(CONNECT_HINT)
                 process = subprocess.Popen(
                     [
                         str(CHROME),
-                        f"--user-data-dir={BASE / 'profile'}",
+                        f"--user-data-dir={root / 'profile'}",
                         "--remote-debugging-address=127.0.0.1",
                         f"--remote-debugging-port={PORT}",
                         "--enable-automation",
@@ -184,27 +249,32 @@ def open_form(event):
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                (BASE / "chrome.pid").write_text(str(process.pid))
+                (root / "chrome.pid").write_text(str(process.pid))
                 deadline = time.monotonic() + 8
-                while not _owns_port():
+                while not (_owns_port() if base_dir is None else _owns_port(base_dir=root)):
                     if process.poll() is not None or time.monotonic() >= deadline:
                         raise NeedsUser(CONNECT_HINT)
                     time.sleep(0.15)
-        with _browser() as context:
-            matches = [p for p in context.pages if p.url == url]
-            if matches:
-                page = matches[0]
-                page.bring_to_front()
-            else:
-                page = context.new_page()
-                page.goto(url, wait_until="commit", timeout=10000)
-            if _is_naver(url):
-                page.wait_for_selector("form.nsv_survey_reply", timeout=10000)
-                page.evaluate(_NAVER_OBSERVER)
+        browser_ctx = _browser() if base_dir is None else _browser(base_dir=root)
+        with browser_ctx as context:
+            _open_in_context(context, url)
     except NeedsUser:
         raise
     except Exception:  # noqa: BLE001 - browser exceptions can contain owner-entered values.
         raise NeedsUser(CONNECT_HINT) from None
+
+
+def _open_in_context(context, url):
+    matches = [p for p in context.pages if p.url == url]
+    if matches:
+        page = matches[0]
+        page.bring_to_front()
+    else:
+        page = context.new_page()
+        page.goto(url, wait_until="commit", timeout=10000)
+    if _is_naver(url):
+        page.wait_for_selector("form.nsv_survey_reply", timeout=10000)
+        page.evaluate(_NAVER_OBSERVER)
 
 
 def _is_naver(url):
@@ -404,7 +474,7 @@ def _inspect(page, args):
     return result
 
 
-def _fingerprint(event, snapshot):
+def _fingerprint(event, snapshot, *, base_dir: Path | None = None):
     data = json.dumps(
         [
             event.get("id"),
@@ -415,16 +485,27 @@ def _fingerprint(event, snapshot):
         ],
         ensure_ascii=False,
     ).encode()
-    return hmac.new(_key(), data, hashlib.sha256).hexdigest()
+    key = _key() if base_dir is None else _key(base_dir=base_dir)
+    return hmac.new(key, data, hashlib.sha256).hexdigest()
 
 
-def observe(event: dict) -> dict:
+def observe(event: dict, *, base_dir: Path | None = None, attach_port: int | None = None) -> dict:
     try:
-        with _browser() as context:
+        _require_darwin()
+        if attach_port is not None:
+            browser_ctx = _browser(base_dir=base_dir, attach_port=attach_port)
+        else:
+            browser_ctx = _browser() if base_dir is None else _browser(base_dir=base_dir)
+        with browser_ctx as context:
             page, args = _target(context, event)
             result = _inspect(page, args)
+            fp = (
+                _fingerprint(event, result["snapshot"])
+                if base_dir is None
+                else _fingerprint(event, result["snapshot"], base_dir=base_dir)
+            )
             return {
-                "fingerprint": _fingerprint(event, result["snapshot"]),
+                "fingerprint": fp,
                 "summary": f"값이 있는 항목 {result['filled']}개 · 마지막 버튼 “{result['label']}”",
             }
     except NeedsUser:
@@ -433,14 +514,30 @@ def observe(event: dict) -> dict:
         raise NeedsUser(CONNECT_HINT) from None
 
 
-def submit(event: dict, fingerprint: str) -> dict:
+def submit(
+    event: dict,
+    fingerprint: str,
+    *,
+    base_dir: Path | None = None,
+    attach_port: int | None = None,
+) -> dict:
     attempted = False
     try:
-        with _browser() as context:
+        _require_darwin()
+        if attach_port is not None:
+            browser_ctx = _browser(base_dir=base_dir, attach_port=attach_port)
+        else:
+            browser_ctx = _browser() if base_dir is None else _browser(base_dir=base_dir)
+        with browser_ctx as context:
             page, args = _target(context, event)
             result = _inspect(page, args)
+            expected_fp = (
+                _fingerprint(event, result["snapshot"])
+                if base_dir is None
+                else _fingerprint(event, result["snapshot"], base_dir=base_dir)
+            )
             if not isinstance(fingerprint, str) or not hmac.compare_digest(
-                _fingerprint(event, result["snapshot"]), fingerprint
+                expected_fp, fingerprint
             ):
                 raise NeedsUser(
                     "검토한 신청서가 바뀌었습니다. 맥에서 내용을 다시 확인해 주세요."
@@ -477,9 +574,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("command", choices=["open"])
     parser.add_argument("url", metavar="HTTPS_URL")
+    parser.add_argument("--base-dir", type=Path, default=None)
     args = parser.parse_args()
     try:
-        open_form(args.url)
+        open_form(args.url, base_dir=args.base_dir)
         print("맥에서 입력 내용을 확인하고 마지막 제출 버튼이 보이도록 두세요.")
     except NeedsUser as exc:
         parser.exit(1, f"{exc}\n")

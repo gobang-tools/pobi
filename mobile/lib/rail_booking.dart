@@ -5,6 +5,7 @@ import 'desk.dart';
 import 'design.dart';
 
 const _official = 'https://www.korail.com/ticket/search/general';
+const _srtOfficial = 'https://etk.srail.kr/';
 // TAGO can retain other service or legacy grade names. Keep their timetable
 // entries visible but never infer a matching reservation button from the label.
 const _bookingGrades = {
@@ -59,6 +60,26 @@ Future<void> _openOfficial(BuildContext context) async {
   }
 }
 
+Future<void> _openSrtOfficial(BuildContext context) async {
+  try {
+    await const MethodChannel(
+      'pobi/private',
+    ).invokeMethod<void>('openSource', _srtOfficial);
+  } on PlatformException {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('SRT 예매 화면을 열 수 없어요.')));
+    }
+  } on MissingPluginException {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('이 환경에서는 외부 브라우저를 열 수 없어요.')),
+      );
+    }
+  }
+}
+
 Future<bool> _openKorailPlus(BuildContext context) async {
   try {
     await const MethodChannel(
@@ -83,6 +104,226 @@ Future<bool> _openKorailPlus(BuildContext context) async {
 
 Future<bool> launchKorailPlusApp(BuildContext context) => _openKorailPlus(context);
 
+/// What one chat sentence says about a trip. Every field stands alone: a value
+/// the sentence does not give stays null so the picker never shows a guess as
+/// if the owner had said it. [unlisted] holds stations named in the sentence
+/// that the picker cannot offer.
+typedef RailPrefill = ({
+  String? origin,
+  String? destination,
+  String? day,
+  int? start,
+  int? end,
+  List<String> unlisted,
+});
+
+/// 출처: 국토교통부 TAGO 열차정보 및 한국철도공사(KORAIL)·㈜에스알(SR) 고속·일반철도 주요 정차역 안내.
+/// (포비 내보내기 치환 대상 도시 역은 드롭다운 중복 방지를 위해 제외한다.)
+const railPickerStations = [
+  '서울',
+  '용산',
+  '수서',
+  '영등포',
+  '청량리',
+  '광명',
+  '수원',
+  '동탄',
+  '평택지제',
+  '천안아산',
+  '오송',
+  '대전',
+  '김천구미',
+  '서대구',
+  '동대구',
+  '경주',
+  '포항',
+  '울산',
+  '밀양',
+  '구포',
+  '부산',
+  '창원중앙',
+  '창원',
+  '마산',
+  '익산',
+  '전주',
+  '정읍',
+  '광주송정',
+  '나주',
+  '목포',
+  '순천',
+  '여수EXPO',
+  '원주',
+  '제천',
+  '강릉',
+  '동해',
+  '춘천',
+  '안동',
+];
+
+const srtOnlyStations = {'수서', '동탄', '평택지제'};
+
+bool isSrtOnlyStation(String? station) =>
+    station != null && srtOnlyStations.contains(station);
+
+const _railCityStation = {
+  '대구': '동대구',
+  '광주': '광주송정',
+  '여수': '여수EXPO',
+  '천안': '천안아산',
+  '김천': '김천구미',
+  '구미': '김천구미',
+};
+// Regional stations often named in rail sentences that the main picker omits.
+const _railUnlistedStations = [
+  '곡성', '구례구', '남원', '논산', '계룡', '조치원', '김제', '장성', '함평',
+  '영주', '풍기', '태백', '정동진', '묵호',
+];
+/// Words that put a sentence outside rail even while the chat is on a rail
+/// topic ("그럼 미용실 예약해줘" right after a timetable). A rail turn must not
+/// take these. Every place the server routes to naver_booking belongs here;
+/// test/web_handoff_test.dart checks that against server/agent_chat.py.
+final nonRailDomainCue = RegExp(
+  r'영화|콘서트|뮤지컬|공연|야구|전시|cgv|인터파크|yes24|메가박스|롯데시네마|쿠팡|컬리|네이버|토스|식당|맛집|캐치테이블|숙소|호텔|항공|비행기|바지|치마|옷|신발|날씨|비오|회의|알람|'
+  r'공항철도|신분당선|지하철|시내버스|광역버스|공항버스|마을버스|n버스|기후동행|'
+  r'미용실|헤어|병원|치과|피부과|한의원|네일|카페|베이커리|펜션|풀빌라|리조트|'
+  r'고속버스|시외버스|올리브영|올영|다이소|무신사|오늘의집',
+  caseSensitive: false,
+);
+const _railWeekdays = {'월': 1, '화': 2, '수': 3, '목': 4, '금': 5, '토': 6, '일': 7};
+
+RailPrefill parseRailPrefill(String text, {DateTime? nowKst}) {
+  final compact = text.replaceAll(RegExp(r'\s+'), '');
+  final now = nowKst ?? DateTime.now().toUtc().add(const Duration(hours: 9));
+  final today = DateTime(now.year, now.month, now.day);
+
+  // Stations, with the role the words around each one give it.
+  final names = [...railPickerStations, ..._railCityStation.keys, ..._railUnlistedStations]
+    ..sort((a, b) => b.length.compareTo(a.length));
+  final fromCue = RegExp(r'^역?(?:에서|발|출발|부터|→|->)');
+  final toCue = RegExp(r'^역?(?:으로|로|까지|행|도착|가는|에가는|갈|올라가는|내려가는)');
+  final afterFrom = RegExp(r'(?:에서|→|->)$');
+  String? origin, destination;
+  var originSaid = false, destinationSaid = false;
+  final unlisted = <String>[];
+  final loose = <String>[];
+  for (var i = 0; i < compact.length;) {
+    final name = names.firstWhere((n) => compact.startsWith(n, i), orElse: () => '');
+    if (name.isEmpty) {
+      i++;
+      continue;
+    }
+    final tail = compact.substring(i + name.length);
+    final head = compact.substring(0, i);
+    final isFrom = fromCue.hasMatch(tail);
+    final isTo = !isFrom && (toCue.hasMatch(tail) || afterFrom.hasMatch(head));
+    final station = railPickerStations.contains(name) ? name : _railCityStation[name];
+    if (station == null && !unlisted.contains(name) && (isFrom || isTo)) unlisted.add(name);
+    if (isFrom && !originSaid) {
+      originSaid = true;
+      origin = station;
+    } else if (isTo && !destinationSaid) {
+      destinationSaid = true;
+      destination = station;
+    } else if (!isFrom && !isTo && station != null) {
+      loose.add(station);
+    }
+    i += name.length;
+  }
+  // Two bare station names ("서울 부산 KTX") read as origin then destination.
+  for (final station in loose) {
+    if (!originSaid) {
+      originSaid = true;
+      origin = station;
+    } else if (!destinationSaid && station != origin) {
+      destinationSaid = true;
+      destination = station;
+    }
+  }
+  if (origin != null && origin == destination) destination = null;
+
+  // Day.
+  DateTime? day;
+  final relative = RegExp('오늘|내일|낼|모레').firstMatch(compact)?[0];
+  final monthDay = RegExp(r'(\d{1,2})월(\d{1,2})일').firstMatch(compact);
+  final weekday = RegExp(r'(다음주|담주|차주)?(월|화|수|목|금|토|일)요일').firstMatch(compact);
+  if (relative != null) {
+    final offset = relative == '오늘' ? 0 : (relative == '모레' ? 2 : 1);
+    day = DateTime(today.year, today.month, today.day + offset);
+  } else if (monthDay != null) {
+    final m = int.parse(monthDay[1]!), d = int.parse(monthDay[2]!);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      final year = (m < today.month || (m == today.month && d < today.day)) ? today.year + 1 : today.year;
+      final candidate = DateTime(year, m, d);
+      if (candidate.month == m && candidate.day == d) day = candidate;
+    }
+  } else if (weekday != null) {
+    final target = _railWeekdays[weekday[2]]!;
+    final ahead = weekday[1] != null
+        ? (8 - today.weekday) + (target - 1)
+        : (target - today.weekday) % 7;
+    day = DateTime(today.year, today.month, today.day + ahead);
+  }
+
+  // Time window, with the same bands the timetable reader uses.
+  int? start, end;
+  void band(int s, int e) {
+    start = s;
+    end = e;
+  }
+
+  if (compact.contains('오전') || compact.contains('아침')) band(360, 719);
+  if (compact.contains('오후')) band(720, 1079);
+  if (compact.contains('저녁')) band(1080, 1319);
+  if (compact.contains('밤')) band(1200, 1439);
+  if (compact.contains('새벽')) band(0, 359);
+  final hour = RegExp(
+    r'(오전|오후|저녁|밤)?(\d{1,2})시(?!간)(?:(\d{1,2})분)?(이후|부터)?',
+  ).firstMatch(compact);
+  if (hour != null) {
+    var h = int.parse(hour[2]!);
+    final mm = int.tryParse(hour[3] ?? '0') ?? 0;
+    final half = hour[1];
+    if ((half == '오후' || half == '저녁' || half == '밤') && h < 12) h += 12;
+    if (half == '오전' && h == 12) h = 0;
+    if (h <= 23 && mm <= 59) {
+      final s = h * 60 + mm;
+      band(s, hour[4] != null || s + 180 > 1439 ? 1439 : s + 180);
+    }
+  }
+
+  return (
+    origin: origin,
+    destination: destination,
+    day: day == null ? null : _date(day),
+    start: start,
+    end: end,
+    unlisted: unlisted,
+  );
+}
+
+/// One or two lines for the picker: what came from the sentence and what the
+/// owner still has to pick. Null when the sentence gave nothing.
+String? railPrefillNote(RailPrefill p) {
+  final read = [
+    if (p.origin != null) '출발 ${p.origin}',
+    if (p.destination != null) '도착 ${p.destination}',
+    if (p.day != null) p.day!,
+    if (p.start != null && p.end != null) '${_clock(p.start!)}~${_clock(p.end!)}',
+  ];
+  if (read.isEmpty && p.unlisted.isEmpty) return null;
+  final missing = [
+    if (p.origin == null) '출발역',
+    if (p.destination == null) '도착역',
+    if (p.day == null) '날짜',
+    if (p.start == null) '시간',
+  ];
+  return [
+    if (read.isNotEmpty) '문장에서 읽은 값: ${read.join(' · ')}',
+    if (p.unlisted.isNotEmpty) '${p.unlisted.map((s) => '$s역').join(', ')}은 이 목록에 없어요.',
+    if (missing.isNotEmpty) '직접 고를 것: ${missing.join(' · ')}',
+  ].join('\n');
+}
+
 Future<void> openRailBooking(
   BuildContext context, {
   Desk? desk,
@@ -93,6 +334,8 @@ Future<void> openRailBooking(
   String? initialDay,
   int? initialStart,
   int? initialEnd,
+  String? note,
+  bool requireExplicitPick = false,
 }) => Navigator.push<void>(
   context,
   MaterialPageRoute(
@@ -104,6 +347,8 @@ Future<void> openRailBooking(
       initialDay: initialDay,
       initialStart: initialStart,
       initialEnd: initialEnd,
+      note: note,
+      requireExplicitPick: requireExplicitPick,
     ),
   ),
 );
@@ -117,6 +362,8 @@ class RailBookingEntry extends StatelessWidget {
     this.initialDay,
     this.initialStart,
     this.initialEnd,
+    this.note,
+    this.requireExplicitPick = false,
   }) : lookup = null,
        press = null;
 
@@ -132,7 +379,9 @@ class RailBookingEntry extends StatelessWidget {
     this.initialDay,
     this.initialStart,
     this.initialEnd,
-  }) : desk = null;
+    this.requireExplicitPick = false,
+  }) : desk = null,
+       note = null;
 
   final Desk? desk;
   final RailTimetableLookup? lookup;
@@ -142,6 +391,10 @@ class RailBookingEntry extends StatelessWidget {
   final String? initialDay;
   final int? initialStart;
   final int? initialEnd;
+
+  /// Shown at the top of the picker: what the chat sentence filled in.
+  final String? note;
+  final bool requireExplicitPick;
 
   @override
   Widget build(BuildContext context) => ListTile(
@@ -159,6 +412,8 @@ class RailBookingEntry extends StatelessWidget {
       initialDay: initialDay,
       initialStart: initialStart,
       initialEnd: initialEnd,
+      note: note,
+      requireExplicitPick: requireExplicitPick,
     ),
   );
 }
@@ -172,6 +427,8 @@ class _Search extends StatefulWidget {
     this.initialDay,
     this.initialStart,
     this.initialEnd,
+    this.note,
+    this.requireExplicitPick = false,
   });
   final RailTimetableLookup? lookup;
   final RailReservationPress? press;
@@ -180,6 +437,8 @@ class _Search extends StatefulWidget {
   final String? initialDay;
   final int? initialStart;
   final int? initialEnd;
+  final String? note;
+  final bool requireExplicitPick;
   @override
   State<_Search> createState() => _SearchState();
 }
@@ -188,19 +447,25 @@ class _SearchState extends State<_Search> {
   late DateTime day = _today().add(const Duration(days: 1));
   late int start = 360, end = 720, adults = 1;
   late String origin = '서울', destination = '부산';
+  late bool _originPicked = !widget.requireExplicitPick;
+  late bool _destinationPicked = !widget.requireExplicitPick;
+  late bool _dayPicked = !widget.requireExplicitPick;
+  late bool _timePicked = !widget.requireExplicitPick;
 
   @override
   void initState() {
     super.initState();
     if (widget.initialOrigin != null && stations.contains(widget.initialOrigin)) {
       origin = widget.initialOrigin!;
+      _originPicked = true;
     }
     if (widget.initialDestination != null &&
         stations.contains(widget.initialDestination) &&
-        widget.initialDestination != origin) {
+        (!_originPicked || widget.initialDestination != origin)) {
       destination = widget.initialDestination!;
+      _destinationPicked = true;
     }
-    if (origin == destination) {
+    if (!widget.requireExplicitPick && origin == destination) {
       destination = origin == '서울' ? '부산' : '서울';
     }
     final parsedDay =
@@ -208,7 +473,10 @@ class _SearchState extends State<_Search> {
     final today = _today();
     if (parsedDay != null) {
       final candidate = DateTime(parsedDay.year, parsedDay.month, parsedDay.day);
-      if (!candidate.isBefore(today)) day = candidate;
+      if (!candidate.isBefore(today)) {
+        day = candidate;
+        _dayPicked = true;
+      }
     }
     if (widget.initialStart != null &&
         widget.initialEnd != null &&
@@ -217,36 +485,29 @@ class _SearchState extends State<_Search> {
         widget.initialEnd! <= 1439) {
       start = widget.initialStart!;
       end = widget.initialEnd!;
+      _timePicked = true;
     }
   }
-  static const stations = [
-    '서울',
-    '용산',
-    '수원',
-    '광명',
-    '천안아산',
-    '오송',
-    '대전',
-    '김천구미',
-    '동대구',
-    '경주',
-    '울산',
-    '부산',
-    '강릉',
-    '전주',
-    '광주송정',
-    '목포',
-    '여수EXPO',
-  ];
+  static const stations = railPickerStations;
   List<Json>? trains;
   String? error;
   bool loading = false;
   final consumed = <String>{};
 
+  bool get _allPicked =>
+      _originPicked && _destinationPicked && _dayPicked && _timePicked;
+
+  bool get _usesSrtOnly =>
+      (_originPicked && isSrtOnlyStation(origin)) ||
+      (_destinationPicked && isSrtOnlyStation(destination));
+
   String get _draftSummary =>
-      '${_date(day)} · $origin → $destination\n출발 희망 ${_clock(start)}~${_clock(end)} · 성인 $adults명 · 일반실';
+      '${_dayPicked ? _date(day) : '날짜 미선택'} · '
+      '${_originPicked ? origin : '출발역 미선택'} → ${_destinationPicked ? destination : '도착역 미선택'}\n'
+      '출발 희망 ${_timePicked ? '${_clock(start)}~${_clock(end)}' : '시간대 미선택'} · 성인 $adults명 · 일반실';
 
   Future<void> _openKorailPlusWithSummary() async {
+    if (!_allPicked) return;
     if (start > end) {
       setState(() => error = '종료 시각은 시작 시각 이후로 골라 주세요.');
       return;
@@ -276,7 +537,12 @@ class _SearchState extends State<_Search> {
       firstDate: today,
       lastDate: DateTime(today.year + 2, 12, 31),
     );
-    if (mounted && result != null) change(() => day = result);
+    if (mounted && result != null) {
+      change(() {
+        day = result;
+        _dayPicked = true;
+      });
+    }
   }
 
   Future<void> pickTime(bool from) async {
@@ -288,7 +554,16 @@ class _SearchState extends State<_Search> {
     if (mounted && time != null) {
       change(() {
         final minutes = time.hour * 60 + time.minute;
-        if (from) {
+        if (!_timePicked) {
+          if (from) {
+            start = minutes;
+            end = (minutes + 180).clamp(0, 1439);
+          } else {
+            end = minutes;
+            start = (minutes - 180).clamp(0, minutes);
+          }
+          _timePicked = true;
+        } else if (from) {
           start = minutes;
         } else {
           end = minutes;
@@ -298,7 +573,7 @@ class _SearchState extends State<_Search> {
   }
 
   Future<void> search() async {
-    if (loading) return;
+    if (loading || !_allPicked) return;
     setState(() {
       trains = null;
       error = null;
@@ -361,6 +636,11 @@ class _SearchState extends State<_Search> {
           const AssistantPrompt(
             '어디에서 어디로 가세요? 역·날짜·시간과 인원을 고르면 조건을 복사해 코레일+에서 바로 예매할 수 있어요.',
           ),
+          if (widget.note != null) Note(widget.note!),
+          if (_usesSrtOnly)
+            const Note(
+              '수서·동탄·평택지제역은 SRT 전용 정차역이에요. SRT 앱 또는 공식 예매(etk.srail.kr)에서 예매해 주세요.',
+            ),
           Row(
             children: [
               for (final from in [true, false])
@@ -378,7 +658,10 @@ class _SearchState extends State<_Search> {
                         child: DropdownButton<String>(
                           isExpanded: true,
                           isDense: true,
-                          value: from ? origin : destination,
+                          hint: Text(from ? '출발역 선택' : '도착역 선택'),
+                          value: from
+                              ? (_originPicked ? origin : null)
+                              : (_destinationPicked ? destination : null),
                           items: [
                             for (final station in stations)
                               DropdownMenuItem(
@@ -392,15 +675,27 @@ class _SearchState extends State<_Search> {
                                   if (station == null) return;
                                   change(() {
                                     if (from) {
-                                      if (station == destination) {
+                                      if (_destinationPicked &&
+                                          station == destination &&
+                                          _originPicked) {
                                         destination = origin;
+                                      } else if (_destinationPicked &&
+                                          station == destination) {
+                                        _destinationPicked = false;
                                       }
                                       origin = station;
+                                      _originPicked = true;
                                     } else {
-                                      if (station == origin) {
+                                      if (_originPicked &&
+                                          station == origin &&
+                                          _destinationPicked) {
                                         origin = destination;
+                                      } else if (_originPicked &&
+                                          station == origin) {
+                                        _originPicked = false;
                                       }
                                       destination = station;
+                                      _destinationPicked = true;
                                     }
                                   });
                                 },
@@ -418,7 +713,7 @@ class _SearchState extends State<_Search> {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('출발 날짜'),
-                  subtitle: Text(_date(day)),
+                  subtitle: Text(_dayPicked ? _date(day) : '날짜를 골라 주세요'),
                   trailing: const Icon(Icons.calendar_month_outlined),
                   onTap: loading ? null : pickDay,
                 ),
@@ -430,7 +725,9 @@ class _SearchState extends State<_Search> {
                         child: ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(from ? '시작 시각' : '종료 시각'),
-                          subtitle: Text(_clock(from ? start : end)),
+                          subtitle: Text(
+                            _timePicked ? _clock(from ? start : end) : '시간 선택',
+                          ),
                           onTap: loading ? null : () => pickTime(from),
                         ),
                       ),
@@ -473,10 +770,17 @@ class _SearchState extends State<_Search> {
           ),
           const SizedBox(height: 12),
           FilledButton.icon(
-            onPressed: loading ? null : _openKorailPlusWithSummary,
+            onPressed: loading || !_allPicked ? null : _openKorailPlusWithSummary,
             icon: const Icon(Icons.open_in_new),
             label: const Text('조건 복사하고 코레일+ 열기'),
           ),
+          if (_usesSrtOnly) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: () => _openSrtOfficial(context),
+              child: const Text('SRT 공식 예매 열기'),
+            ),
+          ],
           const SizedBox(height: 8),
           OutlinedButton(
             onPressed: () => _openOfficial(context),
@@ -484,14 +788,22 @@ class _SearchState extends State<_Search> {
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
-            onPressed: () => Desk.openNaverMap(query: '$origin역'),
+            onPressed: !_originPicked
+                ? null
+                : () => launchOrNotify(
+                    context,
+                    () => Desk.openNaverMap(query: '$origin역'),
+                    '네이버 지도를 열 수 없어요.',
+                  ),
             icon: const Icon(Icons.map_outlined, size: 18),
-            label: Text('네이버 지도로 $origin역 위치 보기'),
+            label: Text(
+              _originPicked ? '네이버 지도로 $origin역 위치 보기' : '출발역을 고르면 지도 보기',
+            ),
           ),
           if (widget.lookup != null) ...[
             const SizedBox(height: 8),
             OutlinedButton(
-              onPressed: loading ? null : search,
+              onPressed: loading || !_allPicked ? null : search,
               child: Text(loading ? '시간표 조회 중…' : '시간표 조회'),
             ),
           ],
@@ -708,8 +1020,12 @@ class _SelectedState extends State<_Selected> {
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
-            onPressed: () => Desk.openNaverMap(
-              query: '${widget.selection['origin'] ?? '서울'}역',
+            onPressed: () => launchOrNotify(
+              context,
+              () => Desk.openNaverMap(
+                query: '${widget.selection['origin'] ?? '서울'}역',
+              ),
+              '네이버 지도를 열 수 없어요.',
             ),
             icon: const Icon(Icons.map_outlined, size: 18),
             label: Text('네이버 지도로 ${widget.selection['origin'] ?? '출발'}역 위치 보기'),

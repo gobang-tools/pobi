@@ -6,6 +6,7 @@ import hmac
 import http.client
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -277,8 +278,10 @@ def _write_private(path, data):
             tmp.unlink(missing_ok=True)
 
 
-def _mac_key(host, create):
+def _mac_key(host, create, *, keychain_scope='owner'):
     if sys.platform != 'darwin':
+        raise _storage_error()
+    if not isinstance(keychain_scope, str) or not re.fullmatch(r'[a-z0-9_-]{2,24}', keychain_scope) or keychain_scope == 'shared':
         raise _storage_error()
     try:
         from keyring.backends.macOS import Keyring
@@ -288,10 +291,17 @@ def _mac_key(host, create):
     try:
         backend = Keyring()
         backend.keychain = None  # Always use the owner's default macOS Keychain.
-        key = backend.get_password('Pobi ChatGPT local storage', host)
+        account = f'{host}:{keychain_scope}'
+        key = backend.get_password('Pobi ChatGPT local storage', account)
+        if key is None and keychain_scope == 'owner':
+            legacy_key = backend.get_password('Pobi ChatGPT local storage', host)
+            if legacy_key is not None:
+                Fernet(legacy_key)
+                backend.set_password('Pobi ChatGPT local storage', account, legacy_key)
+                key = legacy_key
         if key is None and create:
             key = Fernet.generate_key().decode()
-            backend.set_password('Pobi ChatGPT local storage', host, key)
+            backend.set_password('Pobi ChatGPT local storage', account, key)
         if key is None:
             raise _storage_error()
         return Fernet(key)
@@ -381,8 +391,14 @@ def _revoke(record):
 class PlanClient:
     """One owner registration per Pobi data root. Constructor and idle status are offline."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, keychain_scope: str = 'owner', allow_host_browser_open: bool = True):
+        # keychain_scope namespaces the Keychain account (host:scope) so separate data roots
+        # never share one encryption key. The default keeps the original account name.
+        if not isinstance(keychain_scope, str) or not re.fullmatch(r'[a-z0-9_-]{2,24}', keychain_scope) or keychain_scope == 'shared':
+            raise _storage_error()
         self.directory = Path(root) / 'chatgpt-plan'
+        self.keychain_scope = keychain_scope
+        self.allow_host_browser_open = bool(allow_host_browser_open)
 
     @contextmanager
     def _lock(self, name='session', *, exclusive_attempt=False, shared=False):
@@ -418,14 +434,16 @@ class PlanClient:
         path = self.directory / 'session.enc'
         if not path.exists():
             return {}
-        record = json.loads(_mac_key(host, False).decrypt(path.read_bytes()))
+        cipher = _mac_key(host, False, keychain_scope=self.keychain_scope)
+        record = json.loads(cipher.decrypt(path.read_bytes()))
         if not isinstance(record, dict):
             raise _storage_error()
         return record
 
     def _write(self, host, record):
         path = self.directory / 'session.enc'
-        cipher = _mac_key(host, not path.exists())
+        create = not path.exists()
+        cipher = _mac_key(host, create, keychain_scope=self.keychain_scope)
         _write_private(path, cipher.encrypt(json.dumps(record).encode()))
 
     def status(self):
@@ -435,6 +453,8 @@ class PlanClient:
             return {'connected': _enabled(self._read(self._host()))}
 
     def connect(self):
+        if not self.allow_host_browser_open:
+            raise PlanError(403, '개인 프로필에서는 맥 기본 브라우저 OAuth를 실행할 수 없습니다.')
         with self._lock('login', exclusive_attempt=True):
             with self._lock():
                 host = self._host()
@@ -549,3 +569,6 @@ class PlanClient:
                           '자료에 없는 내용은 확인할 수 없다고 하세요. 외부 작업을 수행했다고 말하지 마세요.'),
             messages=[{'role': 'user', 'content': json.dumps({'질문': question, '공식 자료': facts}, ensure_ascii=False)}],
         )
+
+
+ChatGPTPlan = PlanClient

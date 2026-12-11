@@ -19,9 +19,9 @@ _BLOCK_REASON = '금융·개인정보 또는 인증 정보가 포함된 내용�
 
 _SENSITIVE_PATTERNS = (
     re.compile(
-        r'비밀번호|패스워드|주민번호|주민등록|인증번호|보안카드|카드번호|계좌번호|통장번호|'
+        r'비밀번호|패스워드|(?:내|계정|로그인|카드|통장)\s*비번|비번(?:은|이|을|번호|\s*[:=])|주민번호|주민등록|인증번호|보안카드|카드번호|계좌번호|통장번호|'
         r'여권번호|연락처|카드\s*혜택|보유\s*카드|내\s*카드|내\s*보험|보험료|계좌\s*잔액|'
-        r'\b(?:cvv|cvc|otp)\b',
+        r'(?<![A-Za-z0-9])(?:cvv|cvc|otp)(?![A-Za-z0-9])',
         re.IGNORECASE,
     ),
     re.compile(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}'),
@@ -30,7 +30,7 @@ _SENSITIVE_PATTERNS = (
     re.compile(r'(?<!\d)\d{6}[- ]?[1-8]\d{6}(?!\d)'),
     re.compile(r'(?<!\d)(?:\d[- ]?){13,}(?!\d)'),
     re.compile(
-        r'(?:sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|'
+        r'(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|'
         r'xox[baprs]-[A-Za-z0-9-]{10,}|BEGIN [A-Z ]*PRIVATE KEY)'
     ),
 )

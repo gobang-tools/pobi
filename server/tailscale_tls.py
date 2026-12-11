@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -16,9 +16,13 @@ import time
 import urllib.error
 import urllib.request
 
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+
 from tls_context import client_tls_context
 
 DEFAULT_PLIST = Path.home() / 'Library' / 'LaunchAgents' / 'dev.pobi.mobile.service.plist'
+FALLBACK_PLIST = Path.home() / 'Library' / 'LaunchAgents' / 'dev.pobi.service.plist'
 DEFAULT_DATA = Path.home() / 'Library' / 'Application Support' / 'PobiMobile'
 DEFAULT_LABEL = 'dev.pobi.mobile.service'
 DEFAULT_TLS_PORT = 18875
@@ -160,8 +164,13 @@ def inspect_plist_tls(plist_path: Path) -> dict:
     """Inspect LaunchAgent plist TLS configuration without modifying anything."""
     if not plist_path.is_file():
         return {'exists': False, 'enabled': False, 'private_ip': None, 'tls_port': None, 'cert': None, 'key': None}
-    with plist_path.open('rb') as handle:
-        plist = plistlib.load(handle)
+    try:
+        with plist_path.open('rb') as handle:
+            plist = plistlib.load(handle)
+    except Exception:
+        return {'exists': True, 'enabled': False, 'private_ip': None, 'tls_port': None, 'cert': None, 'key': None}
+    if not isinstance(plist, dict):
+        return {'exists': True, 'enabled': False, 'private_ip': None, 'tls_port': None, 'cert': None, 'key': None}
     args = [str(x) for x in plist.get('ProgramArguments') or []]
     private_ip = _extract_flag_value(args, '--private-ip')
     raw_port = _extract_flag_value(args, '--tls-port')
@@ -176,6 +185,82 @@ def inspect_plist_tls(plist_path: Path) -> dict:
         'cert': cert,
         'key': key,
     }
+
+
+def resolve_default_plist(preferred: Path = DEFAULT_PLIST, fallback: Path = FALLBACK_PLIST) -> Path:
+    """Return existing mobile LaunchAgent plist, or install-launchd plist if present."""
+    if preferred.is_file():
+        return preferred
+    if fallback.is_file():
+        return fallback
+    return preferred
+
+
+def inspect_cert_expiry(
+    cert_path: Path | None,
+    *,
+    now: datetime | None = None,
+    warn_days: int = 14,
+) -> dict:
+    """Inspect PEM certificate validity window and remaining lifetime."""
+    if cert_path is None:
+        return {
+            'exists': False,
+            'path': None,
+            'not_after': None,
+            'days_remaining': None,
+            'expired': False,
+            'expiring_soon': False,
+            'subject_cn': None,
+            'error': None,
+        }
+    path = Path(cert_path)
+    if not path.is_file():
+        return {
+            'exists': False,
+            'path': str(path),
+            'not_after': None,
+            'days_remaining': None,
+            'expired': False,
+            'expiring_soon': False,
+            'subject_cn': None,
+            'error': '인증서 파일이 없습니다.',
+        }
+    try:
+        cert = x509.load_pem_x509_certificate(path.read_bytes())
+        not_after = getattr(cert, 'not_valid_after_utc', None)
+        if not_after is None:
+            not_after = cert.not_valid_after.replace(tzinfo=timezone.utc)
+        current = now if now is not None else datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        delta_seconds = (not_after - current).total_seconds()
+        days_remaining = int(delta_seconds // 86400)
+        cn_attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        subject_cn = str(cn_attrs[0].value) if cn_attrs else None
+        expired = delta_seconds <= 0
+        expiring_soon = (not expired) and days_remaining <= warn_days
+        return {
+            'exists': True,
+            'path': str(path),
+            'not_after': not_after.isoformat(),
+            'days_remaining': days_remaining,
+            'expired': expired,
+            'expiring_soon': expiring_soon,
+            'subject_cn': subject_cn,
+            'error': None,
+        }
+    except Exception as exc:
+        return {
+            'exists': True,
+            'path': str(path),
+            'not_after': None,
+            'days_remaining': None,
+            'expired': False,
+            'expiring_soon': False,
+            'subject_cn': None,
+            'error': f'{type(exc).__name__}: {exc}',
+        }
 
 
 def validate_cert_pair(cert_path: Path, key_path: Path) -> None:
@@ -256,14 +341,17 @@ def verify_health(
     raise RuntimeError(f'헬스 확인에 실패했습니다 ({last_error})')
 
 
-def _collect_status(plist_path: Path, runner=subprocess.run, which=shutil.which) -> dict:
+def _collect_status(plist_path: Path, runner=subprocess.run, which=shutil.which, *, now: datetime | None = None) -> dict:
     cli = find_tailscale_cli(which=which)
     plist_info = inspect_plist_tls(plist_path)
+    cert_path = Path(plist_info['cert']) if plist_info.get('cert') else None
+    cert_info = inspect_cert_expiry(cert_path, now=now)
     base = {
         'cli_path': str(cli) if cli else None,
         'cli_installed': cli is not None,
         'tailscale': None,
         'plist': plist_info,
+        'cert': cert_info,
         'ready_for_enable': False,
         'missing': [],
     }
@@ -309,7 +397,18 @@ def _print_status_report(report: dict) -> None:
         state = f"켜짐 ({plist['private_ip']}:{plist['tls_port']})" if plist['enabled'] else '꺼짐 (127.0.0.1 전용)'
     else:
         state = 'plist 없음'
-    print(f"- LaunchAgent 18875 TLS: {state}")
+    print(f"- LaunchAgent TLS: {state}")
+    cert = report.get('cert') or {}
+    if cert.get('exists') and cert.get('not_after'):
+        rem = cert.get('days_remaining')
+        if cert.get('expired'):
+            print(f"- TLS 인증서: 만료됨 ({cert['not_after']}) → renew 실행 필요")
+        elif cert.get('expiring_soon'):
+            print(f"- TLS 인증서: 곧 만료 ({rem}일 남음, {cert['not_after']}) → renew 권장")
+        else:
+            print(f"- TLS 인증서: 정상 ({rem}일 남음, ~{cert['not_after'][:10]})")
+    elif cert.get('error'):
+        print(f"- TLS 인증서: 확인 실패 ({cert['error']})")
     if report['missing']:
         print('- 남은 사전 준비:')
         for item in report['missing']:
@@ -405,6 +504,7 @@ def enable_tls(
     health = health_fn(local_port, fqdn=domain, tls_port=tls_port)
 
     pair_code = None
+    pair_bundle = None
     if issue_pair_code:
         pair_proc = runner(
             [py_exe, service_py, '--data', str(effective_data), 'pair-code'],
@@ -414,6 +514,7 @@ def enable_tls(
             check=True,
         )
         pair_code = pair_proc.stdout.strip()
+        pair_bundle = f'https://{domain}:{tls_port}|{pair_code}|내 휴대폰'
 
     return {
         'dry_run': False,
@@ -422,9 +523,113 @@ def enable_tls(
         'tls_port': tls_port,
         'cert_path': str(cert_path),
         'key_path': str(key_path),
+        'cert_expiry': inspect_cert_expiry(cert_path),
         'backup_path': str(backup_path),
         'health': health,
         'pair_code': pair_code,
+        'pair_bundle': pair_bundle,
+    }
+
+
+def renew_tls(
+    *,
+    plist_path: Path,
+    data_dir: Path,
+    runner=subprocess.run,
+    which=shutil.which,
+    health_fn=verify_health,
+) -> dict:
+    """Re-issue Tailscale Let's Encrypt certificate and reload the LaunchAgent."""
+    os.umask(0o077)
+    status = _collect_status(plist_path, runner=runner, which=which)
+    if not status['ready_for_enable']:
+        raise RuntimeError(' / '.join(status['missing']))
+    plist_info = status['plist']
+    if not plist_info['exists'] or not plist_info['enabled']:
+        raise RuntimeError('LaunchAgent TLS가 아직 활성화되지 않았습니다. 먼저 enable을 실행하세요.')
+
+    ts = status['tailscale']
+    cli = Path(status['cli_path'])
+    domain = ts['cert_domain']
+    with plist_path.open('rb') as handle:
+        plist_data = plistlib.load(handle)
+    original_args = [str(x) for x in plist_data.get('ProgramArguments') or []]
+    local_port = _extract_local_port(original_args)
+    tls_port = int(plist_info['tls_port'] or DEFAULT_TLS_PORT)
+    cert_path = Path(plist_info['cert'])
+    key_path = Path(plist_info['key'])
+    cert_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(cert_path.parent, 0o700)
+
+    runner(
+        [str(cli), 'cert', '--cert-file', str(cert_path), '--key-file', str(key_path), domain],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    os.chmod(key_path, 0o600)
+    validate_cert_pair(cert_path, key_path)
+
+    label = str(plist_data.get('Label') or DEFAULT_LABEL)
+    reload_launch_agent(plist_path, label=label, runner=runner)
+    health = health_fn(local_port, fqdn=domain, tls_port=tls_port)
+    return {
+        'https_origin': f'https://{domain}:{tls_port}',
+        'cert_path': str(cert_path),
+        'key_path': str(key_path),
+        'cert_expiry': inspect_cert_expiry(cert_path),
+        'health': health,
+    }
+
+
+def run_doctor(
+    *,
+    plist_path: Path,
+    runner=subprocess.run,
+    which=shutil.which,
+    health_fn=verify_health,
+    now: datetime | None = None,
+) -> dict:
+    """Read-only end-to-end health, VPN, cert expiry, and TLS probe check."""
+    report = _collect_status(plist_path, runner=runner, which=which, now=now)
+    plist_info = report['plist']
+    ts = report.get('tailscale') or {}
+    cert = report.get('cert') or {}
+
+    local_port = DEFAULT_LOCAL_PORT
+    if plist_info.get('exists'):
+        try:
+            with plist_path.open('rb') as handle:
+                args = [str(x) for x in (plistlib.load(handle).get('ProgramArguments') or [])]
+            local_port = _extract_local_port(args)
+        except Exception:
+            local_port = DEFAULT_LOCAL_PORT
+
+    health = None
+    health_error = None
+    fqdn = ts.get('cert_domain') if plist_info.get('enabled') else None
+    tls_port = plist_info.get('tls_port') if plist_info.get('enabled') else None
+    if report['ready_for_enable'] and plist_info.get('enabled'):
+        try:
+            health = health_fn(local_port, fqdn=fqdn, tls_port=tls_port, timeout=4.0)
+        except Exception as exc:
+            health_error = str(exc)
+
+    healthy = (
+        bool(report['ready_for_enable'])
+        and bool(plist_info.get('enabled'))
+        and bool(cert.get('exists'))
+        and not bool(cert.get('expired'))
+        and health is not None
+        and health_error is None
+    )
+    return {
+        **report,
+        'local_port': local_port,
+        'health': health,
+        'health_error': health_error,
+        'healthy': healthy,
     }
 
 
@@ -468,33 +673,56 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest='command', required=True)
 
     st = sub.add_parser('status', help='Tailscale 및 LaunchAgent HTTPS 준비 상태 점검')
-    st.add_argument('--plist', type=Path, default=DEFAULT_PLIST)
+    st.add_argument('--plist', type=Path, default=None)
     st.add_argument('--json', action='store_true')
 
     en = sub.add_parser('enable', help='Tailscale 인증서 발급 후 18875 HTTPS 활성화')
-    en.add_argument('--plist', type=Path, default=DEFAULT_PLIST)
+    en.add_argument('--plist', type=Path, default=None)
     en.add_argument('--data', type=Path, default=DEFAULT_DATA)
     en.add_argument('--tls-port', type=int, default=DEFAULT_TLS_PORT)
     en.add_argument('--dry-run', action='store_true')
     en.add_argument('--issue-pair-code', action='store_true')
 
+    rn = sub.add_parser('renew', help='Tailscale HTTPS 인증서 재발급 및 서비스 재시작')
+    rn.add_argument('--plist', type=Path, default=None)
+    rn.add_argument('--data', type=Path, default=DEFAULT_DATA)
+
+    dr = sub.add_parser('doctor', help='Tailscale · 인증서 만료 · HTTPS 헬스 종합 자가진단 (읽기 전용)')
+    dr.add_argument('--plist', type=Path, default=None)
+    dr.add_argument('--json', action='store_true')
+
     dis = sub.add_parser('disable', help='18875 HTTPS 비활성화 (127.0.0.1 전용 복원)')
-    dis.add_argument('--plist', type=Path, default=DEFAULT_PLIST)
+    dis.add_argument('--plist', type=Path, default=None)
     dis.add_argument('--data', type=Path, default=DEFAULT_DATA)
 
     args = parser.parse_args(argv)
+    plist_path = args.plist if args.plist is not None else resolve_default_plist()
     try:
         if args.command == 'status':
-            report = _collect_status(args.plist)
+            report = _collect_status(plist_path)
             if args.json:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             else:
                 _print_status_report(report)
             return 0 if report['ready_for_enable'] else 2
 
+        if args.command == 'doctor':
+            report = run_doctor(plist_path=plist_path)
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            else:
+                _print_status_report(report)
+                if report.get('health'):
+                    print(f"- HTTPS 헬스 점검: 정상 ({', '.join(report['health'].keys())})")
+                elif report.get('health_error'):
+                    print(f"- HTTPS 헬스 점검: 실패 ({report['health_error']})")
+                elif not report['plist'].get('enabled'):
+                    print('- HTTPS 헬스 점검: 건너뜀 (LaunchAgent TLS 미활성)')
+            return 0 if report['healthy'] else 2
+
         if args.command == 'enable':
             result = enable_tls(
-                plist_path=args.plist,
+                plist_path=plist_path,
                 data_dir=args.data,
                 tls_port=args.tls_port,
                 dry_run=args.dry_run,
@@ -508,9 +736,17 @@ def main(argv: list[str] | None = None) -> int:
                 if result.get('pair_code'):
                     print(f"맥의 HTTPS 주소: {result['https_origin']}")
                     print(f"일회용 등록 코드 (5분 유효): {result['pair_code']}")
+                if result.get('pair_bundle'):
+                    print(f"원탭 붙여넣기 묶음: {result['pair_bundle']}")
             return 0
 
-        result = disable_tls(plist_path=args.plist, data_dir=args.data)
+        if args.command == 'renew':
+            result = renew_tls(plist_path=plist_path, data_dir=args.data)
+            rem = (result.get('cert_expiry') or {}).get('days_remaining')
+            print(f"인증서 갱신 및 재시작 완료: {result['https_origin']} (남은 기간: {rem}일)")
+            return 0
+
+        result = disable_tls(plist_path=plist_path, data_dir=args.data)
         print(f"127.0.0.1 전용 모드 복원 완료 (백업: {result['backup_path']})")
         return 0
     except (RuntimeError, ValueError, FileNotFoundError, subprocess.CalledProcessError) as exc:

@@ -458,11 +458,20 @@ class _DiningAgentPageState extends State<DiningAgentPage>
     ),
   );
 
-  List<Widget> _searchWidgets() => [
-    const AssistantPrompt(
-      '어느 식당에 가실까요? 식당 이름이나 동네를 알려 주세요. 매장에 지금 자리가 있는지 물어볼 수 있어요.',
-    ),
-    const SizedBox(height: 8),
+  List<Widget> _searchWidgets() {
+    final hint = widget.initialVisitHint?.trim() ?? '';
+    final prefilledParts = <String>[
+      if (hint.isNotEmpty) hint,
+      if (widget.initialDate != null) _day(widget.initialDate!),
+      if (widget.initialTime != null)
+        '${widget.initialTime!.hour.toString().padLeft(2, '0')}:${widget.initialTime!.minute.toString().padLeft(2, '0')}',
+      if (widget.initialParty != null) '${widget.initialParty}명',
+    ];
+    return [
+      const AssistantPrompt(
+        '어느 식당에 가실까요? 식당 이름이나 동네를 알려 주세요. 매장에 지금 자리가 있는지 물어볼 수 있어요.',
+      ),
+      const SizedBox(height: 8),
     TextField(
       controller: _query,
       enabled: _busy == null,
@@ -487,6 +496,10 @@ class _DiningAgentPageState extends State<DiningAgentPage>
           ? _search
           : null,
     ),
+      if (prefilledParts.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Note('문장에서 읽은 조건 · ${prefilledParts.join(' · ')}'),
+      ],
     if (_places case final places?) ...[
       AssistantPrompt(
         places.isEmpty
@@ -513,12 +526,13 @@ class _DiningAgentPageState extends State<DiningAgentPage>
       '식당 검색에는 헤이유미 토큰 2개를 사용해요. 원격 줄서기와 지정 날짜의 빈자리 조회는 지원하지 않아요.',
       style: TextStyle(color: dim, height: 1.5),
     ),
-    TextButton.icon(
-      onPressed: _busy == null ? _loadHistory : null,
-      icon: const Icon(Icons.history),
-      label: const Text('내 문의·예약 기록'),
-    ),
-  ];
+      TextButton.icon(
+        onPressed: _busy == null ? _loadHistory : null,
+        icon: const Icon(Icons.history),
+        label: const Text('내 문의·예약 기록'),
+      ),
+    ];
+  }
 
   List<Widget> _inquiryWidgets(Json place) {
     final count = int.tryParse(_party.text);

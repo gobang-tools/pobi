@@ -99,6 +99,7 @@ def validate_custom_site_input(
 
     try:
         parts = urlsplit(candidate)
+        parsed_port = parts.port
     except ValueError:
         raise LedgerError(400, '웹 사이트 주소 형식을 확인해 주세요.') from None
 
@@ -106,7 +107,7 @@ def validate_custom_site_input(
         parts.scheme.lower() != 'https'
         or parts.username is not None
         or parts.password is not None
-        or parts.port not in (None, 443)
+        or parsed_port not in (None, 443)
         or parts.query
         or parts.fragment
     ):
@@ -225,10 +226,9 @@ class CustomSiteStore:
             rows = self._load_locked()
             for idx, existing in enumerate(rows):
                 if existing['id'] == entry['id'] or existing['host'] == entry['host']:
-                    if existing['id'] == entry['id']:
-                        rows[idx] = entry
-                        _atomic_write_json_0600(self.path, rows)
-                        return dict(entry)
+                    rows[idx] = entry
+                    _atomic_write_json_0600(self.path, rows)
+                    return dict(entry)
             if len(rows) >= MAX_CUSTOM_SITES:
                 raise LedgerError(400, f'사용자 추가 사이트는 최대 {MAX_CUSTOM_SITES}개까지 등록할 수 있어요.')
             rows.append(entry)

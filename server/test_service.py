@@ -2,6 +2,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import errno
 from functools import partial
 import http.client
 from ipaddress import ip_address
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ledger import Ledger
-from service import listener, work_one
+from service import _MobileHTTPServer, _bind_tls_listener, listener, work_one
 
 
 def b64(value):
@@ -456,7 +457,12 @@ class Flow(unittest.TestCase):
         gemini.status.return_value = {'connected': False, 'pending': False}
         self.assertFalse(self.send('GET', root + 'plan', self.mobile['token'])[1]['connected'])
         gemini.connect.return_value = {'connected': False, 'pending': True}
-        self.assertTrue(self.send('POST', root + 'connect', self.mobile['token'], {})[1]['pending'])
+        status, body = self.send('POST', root + 'connect', self.mobile['token'], {})
+        self.assertEqual(status, 409)
+        self.assertIn('맥 앞에서', body['error'] if 'error' in body else str(body))
+        gemini.connect.assert_not_called()
+        self.assertTrue(self.send('POST', root + 'connect', self.mobile['token'], {}, remote=False)[1]['pending'])
+        gemini.connect.assert_called_once_with()
         gemini.disconnect.return_value = {'connected': False}
         self.assertFalse(self.send('POST', root + 'disconnect', self.mobile['token'], {})[1]['connected'])
         self.assertEqual(self.send('POST','/v1/chat/unknown/answer',self.mobile['token'],prompt)[0],404)
@@ -792,3 +798,64 @@ const command={channel:'discord',from:'discord:12345',to:'user:12345',channelId:
         st_claw, claw_body = self.send('GET', '/v1/chat/openclaw/plan', token)
         self.assertEqual(st_claw, 200)
         self.assertIn('connected', claw_body)
+
+    def test_tailscale_head_health_and_large_receipt_body_allowed(self):
+        token = self.mobile['token']
+
+        # HEAD /health -> 200 with Content-Length and empty body; HEAD other -> 405; Origin -> 403
+        conn = http.client.HTTPSConnection('127.0.0.1', self.remote.server_port, context=self.trust, timeout=3)
+        try:
+            conn.request('HEAD', '/health')
+            r_head = conn.getresponse()
+            body = r_head.read()
+            self.assertEqual(r_head.status, 200)
+            self.assertEqual(body, b'')
+            self.assertTrue(int(r_head.getheader('Content-Length') or '0') > 0)
+
+            conn.request('HEAD', '/v1/models', headers={'Authorization': 'Bearer ' + token})
+            r_other = conn.getresponse()
+            r_other.read()
+            self.assertEqual(r_other.status, 405)
+
+            conn.request('HEAD', '/health', headers={'Origin': 'https://evil.example'})
+            r_origin = conn.getresponse()
+            r_origin.read()
+            self.assertEqual(r_origin.status, 403)
+        finally:
+            conn.close()
+
+        # >99KB (150KB) JSON payload on /v1/receipts/parse must succeed (regression for 5-digit Content-Length bug)
+        big_text = '테스트 영수증\n합계 24,000원\n' + ('김밥 4,000원\n' * 8500)
+        self.assertGreater(len(big_text.encode('utf-8')), 100_000)
+        st_parse, parsed = self.send('POST', '/v1/receipts/parse', token, {'text': big_text})
+        self.assertEqual(st_parse, 200)
+        self.assertEqual(parsed.get('total_krw'), 24000)
+
+        # Default 4KB endpoint still rejects >4096 bytes with 413
+        self.assertEqual(self.send('POST', '/v1/dining/history', token, {'pad': 'x' * 4096})[0], 413)
+
+    def test_bind_tls_listener_retries_on_eaddrnotavail_and_suppresses_quiet_tls_errors(self):
+        attempts = {'count': 0}
+        sleeps = []
+
+        def flaky_factory():
+            attempts['count'] += 1
+            if attempts['count'] < 3:
+                raise OSError(errno.EADDRNOTAVAIL, 'Can\'t assign requested address')
+            return 'bound-server'
+
+        self.assertEqual(
+            _bind_tls_listener(flaky_factory, retry_seconds=10.0, interval=0.5, sleep_fn=sleeps.append),
+            'bound-server',
+        )
+        self.assertEqual(attempts['count'], 3)
+        self.assertEqual(sleeps, [0.5, 0.5])
+
+        # Suppress ssl.SSLError without delegating to noisy stderr traceback
+        srv = _MobileHTTPServer.__new__(_MobileHTTPServer)
+        with patch('service.ThreadingHTTPServer.handle_error') as super_err:
+            try:
+                raise ssl.SSLError('tlsv1 alert unknown ca')
+            except ssl.SSLError:
+                srv.handle_error(None, ('100.64.0.10', 12345))
+            super_err.assert_not_called()

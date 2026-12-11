@@ -49,6 +49,8 @@
         <package android:name="com.korail.talk"/>
         <package android:name="kr.co.tmoney.tia"/>
         <package android:name="com.nhn.android.nmap"/>
+        <package android:name="com.nhn.android.search"/>
+        <package android:name="com.kakao.talk"/>
         <package android:name="com.hyundaicard.appcard"/>
         <package android:name="com.wooricard.smartapp"/>
         <package android:name="com.shcard.smartpay"/>
@@ -68,8 +70,16 @@
             <data android:scheme="nmap"/>
         </intent>
         <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="kakaomap"/>
+        </intent>
+        <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
     </queries>
 </manifest>

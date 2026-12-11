@@ -34,6 +34,9 @@ class _Desk extends ChangeNotifier implements Desk {
   }
 
   Problem? modelProblem;
+  Problem? agentProblem;
+  bool hubPlan = false;
+  bool openclawPlan = false;
   int connects = 0, disconnects = 0;
   final calls = <Json>[];
   final geminiCalls = <Json>[];
@@ -188,6 +191,24 @@ class _Desk extends ChangeNotifier implements Desk {
         },
       ],
     };
+  }
+
+  @override
+  Future<bool> hubPlanStatus() async => hubPlan;
+
+  @override
+  Future<bool> openclawPlanStatus() async => openclawPlan;
+
+  @override
+  Future<({String answer, Json? action})> agentChat({
+    required bool gemini,
+    String? providerName,
+    required String prompt,
+    List<Json> history = const [],
+  }) async {
+    if (agentProblem != null) throw agentProblem!;
+    final p = providerName ?? (gemini ? 'gemini' : 'chatgpt');
+    return (answer: '$p 응답: $prompt', action: null);
   }
 
   void unpair() {
@@ -1008,5 +1029,27 @@ void main() {
     expect(find.textContaining('상품 가\n전체 일간 구매 2위.'), findsOneWidget);
     expect(app.desk.calls, hasLength(2));
     expect(app.desk.calls.last['selection'], [reference('상품 가')]);
+  });
+
+  testWidgets('Bug #3/#4/#5: unconfigured Hub free-chat, 429 provider-specific label, and 403 zero_cost_lock CTA', (t) async {
+    final desk = _Desk(paired: true, geminiPlan: true)..hubPlan = false;
+    final app = _Chat(desk);
+    await app.show(t);
+
+    // Zero-cost lock 403 on Gemini offers '무료 AI 허브 열기'
+    desk.agentProblem = const Problem('zero_cost_lock 잠금으로 차단됐어요.', 403);
+    expect(find.text('일반 대화 켜짐'), findsOneWidget);
+    await say(t, '오늘 점심 추천');
+    expect(find.text('무료 AI 허브 열기'), findsOneWidget);
+
+    // Switch to Hub when unconfigured (Bug #3: freeChat still active for 0-token guide)
+    await choose(t, '무료·로컬 AI 허브');
+    expect(find.text('일반 대화 켜짐'), findsOneWidget);
+
+    // 429 on Hub shows 'AI 허브 설정 열기', never 'Gemini 한도 안내'
+    desk.agentProblem = const Problem('무료 AI 한도에 도달했어요.', 429);
+    await say(t, '한도 테스트');
+    expect(find.text('AI 허브 설정 열기'), findsOneWidget);
+    expect(find.text('Gemini 한도 안내'), findsNothing);
   });
 }

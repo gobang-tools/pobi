@@ -8,7 +8,7 @@ Flutter에서 iPhone·Android가 같은 맥의 개인 작업함을 사용합니�
 
 완료된 장소와 열차 조회에서는 **원문 열기**로 확인된 Wikipedia 장소 문서 또는 국토교통부 TAGO 제공 페이지를 열 수 있습니다.
 
-모의 주문 승인에는 생체 인증으로 해제하는 기기 서명이 필요합니다. 지원되는 iPhone은 Secure Enclave와 현재 등록된 Face ID·Touch ID를 사용하고, Android 11 이상은 Android Keystore와 강력한 생체 인증을 사용합니다. 지원되지 않는 기기도 작업을 요청하거나 읽을 수 있습니다. **내 기기 → 이그와 대화**는 서버가 지정한 소유자 Discord DM을 엽니다. 지도 작업에서 사용자 확인이 필요하면 iPhone의 Apple 지도에서 허용된 장소를 직접 볼 수 있습니다.
+모의 주문 승인에는 생체 인증으로 해제하는 기기 서명이 필요합니다. 지원되는 iPhone은 Secure Enclave와 현재 등록된 Face ID·Touch ID를 사용하고, Android 11 이상은 Android Keystore와 강력한 생체 인증을 사용합니다. 지원되지 않는 기기도 작업을 요청하거나 읽을 수 있습니다. **내 기기 → 개인 비서 DM**는 서버가 지정한 소유자 Discord DM을 엽니다. 지도 작업에서 사용자 확인이 필요하면 iPhone의 Apple 지도에서 허용된 장소를 직접 볼 수 있습니다.
 
 등록 정보·접수 확인을 기다리는 요청 키와 고정 선택값·마지막 동기화 시각을 OS 보안 저장소에 보관합니다. 작업 목록과 상세 결과는 앱 실행 중 메모리에만 있습니다. 맥에서 해지된 기기는 다음 인증 요청 때 저장한 세션과 대기 요청을 지웁니다. 오프라인으로 다시 열면 마지막 동기화 시각과 접수 대기 여부만 확인할 수 있습니다.
 
@@ -50,6 +50,4 @@ xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug
   -parallel-testing-enabled NO test
 ```
 
-[iOS 화면에서 실물 Android 작업을 이어본 시험](../docs/verification/2026-11-25-pobi-mobile-owner-path.md#ios-앱-시작과-기존-작업-이어보기)
 
-[evidence/home.png](evidence/home.png) · [evidence/compose.png](evidence/compose.png) · [evidence/approval.png](evidence/approval.png)는 시험용 작업으로 390×844 레이아웃을 그린 Flutter 화면입니다. 실제 기기 생체 인증·Apple 지도 앱 전환·셀룰러 연결은 별도 실기기 검증 항목입니다.

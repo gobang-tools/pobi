@@ -56,6 +56,7 @@ class _ReaderApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (!path.startsWith('/v1/repurchase/')) {
       return super.call(origin, method, path, token: token, body: body);

@@ -81,12 +81,14 @@ class FakeApi implements Endpoint {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     requests.add({
       'path': path,
       'method': method,
       'body': body == null ? null : {...body},
       'token': token,
+      if (headers != null) 'headers': {...headers},
     });
     if (offline) throw const SocketException('fixture offline');
     if (path == '/v1/pair') {
@@ -1458,7 +1460,7 @@ void main() {
     expect(find.textContaining('서울역 상세 카드'), findsOneWidget);
     expect(find.text('맥 근처 아이폰 · Apple 지도'), findsOneWidget);
     expect(find.textContaining('아이폰에서 지도를 열어 직접 확인'), findsOneWidget);
-    expect(find.text('이그와 대화'), findsOneWidget);
+    expect(find.text('개인 비서 DM'), findsOneWidget);
     await screenshot(tester, 'devices');
     expect(tester.takeException(), isNull);
   });

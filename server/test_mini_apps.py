@@ -2,6 +2,7 @@
 and sanitized .pobiapp/.pobiapp template sharing."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import http.client
 import json
 import os
@@ -17,7 +18,7 @@ if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
 
 from agent_chat import ALLOWED_TOOLS, validate_agent_action  # noqa: E402
-from agent_memory import AgentMemory  # noqa: E402
+from agent_memory import AgentMemory, KST  # noqa: E402
 from free_chat import contains_sensitive_text  # noqa: E402
 from ledger import Ledger, LedgerError  # noqa: E402
 from mini_apps import (  # noqa: E402
@@ -102,7 +103,7 @@ class MiniAppsTests(unittest.TestCase):
                 slot_id='naver:1',
                 kind='naver_booking',
                 title='준오헤어 강남점',
-                start_at='2026-12-06T14:00:00+09:00',
+                start_at=(datetime.now(KST) + timedelta(hours=3)).isoformat(timespec='seconds'),
                 location_query='준오헤어 강남점',
             )
             gemini = Mock()
@@ -247,3 +248,182 @@ class MiniAppsTests(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_pstack_p1_p2_p3_coercion_safe_korean_syntax_and_subscription_lock(self):
+        from subscription_chat import SubscriptionChat  # noqa: E402
+
+        # P2: Harmless Korean angle brackets & checklist words MUST pass, while HTML/PII still fail
+        ok_spec = validate_mini_app_spec({
+            'title': '하루 건강 루틴',
+            'theme': 'mint',
+            'icon_emoji': '💧',
+            'blocks': [
+                {
+                    'id': 'c1',
+                    'type': 'checklist',
+                    'title': '물 <2L> 마시기',
+                    'items': ['내 카드 챙기기', '비상 연락처 적기', '점심 <한식 vs 일식> 고르기'],
+                },
+            ],
+        })
+        self.assertEqual(ok_spec['theme'], 'mint')
+        self.assertEqual(ok_spec['icon_emoji'], '💧')
+
+        # P1 + P3: Markdown-fenced Gemini JSON with aliases + 1 broken block + real SubscriptionChat lock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = SubscriptionChat(root, 'gemini')
+            client = Mock()
+            client.status.return_value = {'connected': True, 'plan': 'Google AI Pro'}
+            client.answer_with_instructions.return_value = (
+                '```json\n'
+                + json.dumps({
+                    'title': '제주 감성 2박3일 보드',
+                    'description': '아기자기한 여행 체크와 숙소 정산',
+                    'category': 'travel',
+                    'theme': 'peach',
+                    'icon_emoji': '🏝️',
+                    'blocks': [
+                        {
+                            'id': 'pack',
+                            'type': 'checklist',
+                            'title': '짐 챙기기',
+                            'tasks': [{'label': '🪪 신분증 챙기기'}, {'text': '📷 카메라'}],
+                        },
+                        {
+                            'id': 'bad_blk',
+                            'type': 'unknown_iframe',
+                            'title': '무시될 블록',
+                        },
+                        {
+                            'id': 'split1',
+                            'type': 'split_calc',
+                            'title': '숙소 N빵',
+                            'total': '84,000원',
+                            'people': '3',
+                        },
+                        {
+                            'id': 'cafe_log',
+                            'type': 'tracker_log',
+                            'title': '카페 도장',
+                            'unit': '곳',
+                            'daily_target': 5,
+                        },
+                        {
+                            'id': 'split2',
+                            'type': 'split_calc',
+                            'title': '식비 N빵',
+                            'total_krw': 120000,
+                            'default_people': 4,
+                        },
+                    ],
+                }, ensure_ascii=False)
+                + '\n```'
+            )
+            sub._client = lambda: client  # type: ignore[method-assign]
+
+            mgr = MiniAppManager(root, gemini=sub)
+            app = mgr.generate({'prompt': '제주도 2박3일 아기자기한 여행 보드 만들어줘'})
+            self.assertEqual(app['generated_by'], 'gemini')
+            self.assertEqual(app['theme'], 'peach')
+            self.assertEqual(app['icon_emoji'], '🏝️')
+            self.assertEqual(len(app['blocks']), 4)
+            self.assertEqual(app['blocks'][0]['items'], ['🪪 신분증 챙기기', '📷 카메라'])
+            self.assertEqual(app['blocks'][1]['total_krw'], 84000)
+            self.assertEqual(app['blocks'][1]['people'], 3)
+            self.assertEqual(app['blocks'][2]['target'], 5)
+            self.assertEqual(app['blocks'][3]['people'], 4)
+
+            # Verify SubscriptionChat._operation lock serializes and blocks when already held
+            self.assertTrue(sub._operation.acquire(blocking=False))
+            try:
+                with self.assertRaises(LedgerError) as e_lock:
+                    sub.generate_structured('inst', 'prompt', lock_timeout=0.05)
+                self.assertEqual(e_lock.exception.status, 429)
+            finally:
+                sub._operation.release()
+
+    def test_coerces_overlong_block_strings_source_aliases_and_strict_ai(self):
+        from subscription_chat import SubscriptionChat  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = SubscriptionChat(root, 'gemini')
+            client = Mock()
+            client.status.return_value = {'connected': True, 'plan': 'Google AI Pro'}
+            client.answer_with_instructions.return_value = json.dumps({
+                'title': '길이가 아주 긴 맞춤 미니앱 제목 테스트 ' * 3,
+                'description': '설명도 아주 길게 나올 때 자르기 테스트 ' * 5,
+                'category': 'daily',
+                'blocks': [
+                    {
+                        'type': 'checklist',
+                        'title': '제목 ' + ('길어짐' * 20),
+                        'subtitle': '부제 ' + ('길어짐' * 35),
+                        'items': ['체크항목 ' + ('아주긴텍스트' * 15)],
+                    },
+                    {
+                        'type': 'decision_picker',
+                        'title': '결정 고르기',
+                        'options': ['선택지A ' + ('긴문자' * 12), '선택지B ' + ('긴문자' * 12)],
+                    },
+                    {
+                        'type': 'tracker_log',
+                        'title': '물 마시기',
+                        'unit': '아주긴단위문자열가나다라마바사아자차카',
+                        'target': 8,
+                    },
+                    {
+                        'type': 'comparison_table',
+                        'title': '가격 비교',
+                        'columns': ['아주긴컬럼명가나다라마바사아자차카타파하가나다', '메모'],
+                        'rows': [['긴셀값 ' + ('가' * 60), '짧음']],
+                    },
+                    {
+                        'type': 'live_source_bind',
+                        'title': '내 일정',
+                        'source': 'calendar',
+                    },
+                ],
+            }, ensure_ascii=False)
+            sub._client = lambda: client  # type: ignore[method-assign]
+            mgr = MiniAppManager(root, gemini=sub)
+            app = mgr.generate({'prompt': '긴 문자열과 캘린더 연동 미니앱 만들어줘', 'strict_ai': True})
+            self.assertEqual(app['generated_by'], 'gemini')
+            self.assertEqual(len(app['blocks']), 5)
+            self.assertEqual(app['blocks'][4]['source'], 'reservation_ledger')
+
+            # strict_ai=True MUST raise LedgerError(502) instead of silent offline fallback when AI fails
+            client.answer_with_instructions.return_value = 'JSON 아님'
+            with self.assertRaises(LedgerError) as err:
+                mgr.generate({'prompt': '엄격 모드 실패 확인', 'strict_ai': True})
+            self.assertEqual(err.exception.status, 502)
+
+            # Minor LLM domain/sensitive-word drift in generated items MUST be sanitized cleanly rather than dropping to hub/offline
+            client.answer_with_instructions.return_value = json.dumps({
+                'title': '해외여행 준비 (skyscanner.com 참고 금지)',
+                'description': '안전한 체크리스트 <script>alert(1)</script>',
+                'category': 'travel',
+                'blocks': [
+                    {
+                        'type': 'checklist',
+                        'title': '출발 전 챙기기',
+                        'items': [
+                            '🪪 신분증 챙기기',
+                            '여권번호 사본 사진 찍기',
+                            '예약 확인 (korail.com)',
+                            '🔋 보조배터리',
+                        ],
+                    },
+                ],
+            }, ensure_ascii=False)
+            sanitized_app = mgr.generate({'prompt': '해외여행 체크리스트 만들어줘', 'strict_ai': True})
+            self.assertEqual(sanitized_app['generated_by'], 'gemini')
+            self.assertGreaterEqual(len(sanitized_app['blocks'][0]['items']), 2)
+            self.assertNotIn('skyscanner.com', sanitized_app['title'])
+            self.assertNotIn('<script>', sanitized_app['description'])
+
+            # Korean shorthand "비번" (password) must also trigger 400 sensitive rejection
+            with self.assertRaises(LedgerError) as pw_err:
+                mgr.generate({'prompt': '넷플릭스 정산 계산기 만들고 로그인 비번은 PobiPass!2026 으로 박아놔줘'})
+            self.assertEqual(pw_err.exception.status, 400)

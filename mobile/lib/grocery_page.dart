@@ -7,6 +7,7 @@ import 'design.dart';
 import 'desk.dart';
 import 'grocery_import.dart';
 import 'grocery_repeat.dart';
+import 'grocery_said_items.dart';
 import 'shop_comparison.dart' show formatWon;
 
 part 'grocery_forms.dart';
@@ -59,8 +60,18 @@ String _kst(Object? iso, {bool precise = false}) {
 String _error(Object e) => e is Problem ? e.message : '맥에 연결한 뒤 다시 시도해 주세요.';
 
 class GroceryPage extends StatelessWidget {
-  const GroceryPage({super.key, required this.desk, this.repeat});
+  const GroceryPage({
+    super.key,
+    required this.desk,
+    this.repeat,
+    this.saidItems = const [],
+    this.initialBasketId,
+    this.onBasketCreated,
+  });
   final GroceryRepeatRequest? repeat;
+  final List<Json> saidItems;
+  final String? initialBasketId;
+  final ValueChanged<String>? onBasketCreated;
   final Desk desk;
 
   @override
@@ -71,6 +82,9 @@ class GroceryPage extends StatelessWidget {
             key: ValueKey((desk, desk.serverHost, desk.deviceId)),
             desk: desk,
             repeat: repeat,
+            saidItems: saidItems,
+            initialBasketId: initialBasketId,
+            onBasketCreated: onBasketCreated,
           )
         : Scaffold(
             appBar: AppBar(title: const Text('우리 집 장보기')),
@@ -83,8 +97,18 @@ class GroceryPage extends StatelessWidget {
 }
 
 class _BasketBook extends StatefulWidget {
-  const _BasketBook({super.key, required this.desk, this.repeat});
+  const _BasketBook({
+    super.key,
+    required this.desk,
+    this.repeat,
+    this.saidItems = const [],
+    this.initialBasketId,
+    this.onBasketCreated,
+  });
   final GroceryRepeatRequest? repeat;
+  final List<Json> saidItems;
+  final String? initialBasketId;
+  final ValueChanged<String>? onBasketCreated;
   final Desk desk;
   @override
   State<_BasketBook> createState() => _BasketBookState();
@@ -98,8 +122,12 @@ class _BasketBookState extends State<_BasketBook> with WidgetsBindingObserver {
   Json? selected;
   String? editor, store, createId, error;
   bool busy = false, conflict = false;
-  late bool choosingPrevious = widget.repeat != null;
+  late bool choosingPrevious =
+      widget.repeat != null && widget.initialBasketId == null;
   Json? repeatSource;
+  // Items from the chat sentence wait for the first successful read, then open once.
+  late List<Json> saidPending = widget.initialBasketId == null ? widget.saidItems : const [];
+  late String? pendingBasketId = widget.initialBasketId;
 
   @override
   void initState() {
@@ -174,8 +202,10 @@ class _BasketBookState extends State<_BasketBook> with WidgetsBindingObserver {
       setState(() {
         asOf = _kst(DateTime.now().toUtc().toIso8601String());
         baskets = rows;
+        final targetId = selected?['id'] ?? pendingBasketId;
+        pendingBasketId = null;
         selected = rows
-            .where((row) => row['id'] == selected?['id'])
+            .where((row) => row['id'] == targetId)
             .firstOrNull;
         editor = null;
         conflict = false;
@@ -193,6 +223,16 @@ class _BasketBookState extends State<_BasketBook> with WidgetsBindingObserver {
             createId = widget.desk.groceryId();
             editor = 'create';
           }
+        } else if (saidPending.isNotEmpty && !choosingPrevious) {
+          repeatSource = {
+            'said': true,
+            'title': groceryItemsLabel(saidPending),
+            'items': saidPending,
+          };
+          saidPending = const [];
+          store = null;
+          createId = widget.desk.groceryId();
+          editor = 'create';
         }
       });
       _scheduleRefresh();
@@ -221,11 +261,15 @@ class _BasketBookState extends State<_BasketBook> with WidgetsBindingObserver {
       error = null;
     });
     try {
+      final wasCreate = editor == 'create';
       final row = await widget.desk.grocerySave(editor!, {
-        'id': editor == 'create' ? createId : selected!['id'],
-        if (editor != 'create') 'version': selected!['version'],
+        'id': wasCreate ? createId : selected!['id'],
+        if (!wasCreate) 'version': selected!['version'],
         ...fields,
       });
+      if (wasCreate && row['id'] is String) {
+        widget.onBasketCreated?.call(row['id'] as String);
+      }
       if (!mounted) return;
       setState(() {
         asOf = _kst(DateTime.now().toUtc().toIso8601String());

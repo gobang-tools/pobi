@@ -161,18 +161,34 @@ class Home extends StatelessWidget {
         ),
         if (others.isEmpty && !desk.hasTaskSnapshot)
           const SheetBox(
-            child: Text(
-              '맥에 연결하면 작업 기록을 확인할 수 있어요.',
-              style: TextStyle(color: dim),
+            child: Row(
+              children: [
+                Mark.briefing(size: 40),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '맥에 연결하면 작업 기록을 확인할 수 있어요.',
+                    style: TextStyle(color: dim),
+                  ),
+                ),
+              ],
             ),
           )
         else if (others.isEmpty)
           const SheetBox(
             child: Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Text(
-                '새 부탁을 보내면 여기에서 진행 상황을 볼 수 있어요.',
-                style: TextStyle(color: dim, height: 1.5),
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Mark.briefing(size: 40),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '새 부탁을 보내면 여기에서 진행 상황을 볼 수 있어요.',
+                      style: TextStyle(color: dim, height: 1.5),
+                    ),
+                  ),
+                ],
               ),
             ),
           )

@@ -29,11 +29,12 @@ def _cgnat_dns(host, port, type=socket.SOCK_STREAM):  # noqa: A002
 
 class CustomSitesTests(unittest.TestCase):
     def test_22_builtin_presets_present(self):
-        self.assertEqual(len(BUILTIN_SITES), 22)
+        self.assertEqual(len(BUILTIN_SITES), 24)
         for key in (
             'srt', 'cgv', 'daisomall', 'oliveyoung', 'musinsa', 'ohouse',
             'yes24_ticket', 'interpark_ticket', 'gov24',
             'naver_shopping', 'naver_search', '11st', 'gmarket',
+            'kakao_map', 'kakao_booking',
         ):
             self.assertIn(key, SITES)
 

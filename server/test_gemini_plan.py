@@ -29,11 +29,14 @@ def emit(v):
 def update(kind, sid='s', **payload):
     emit({'method':'session/update','params':{'sessionId':sid,'update':{'sessionUpdate':kind,**payload}}})
 def options(value):
+    opts = [
+        {'name':'Claude','value':'claude'},
+        {'name':'Gemini 4 Hydrogen','value':'claude-spoof' if scenario=='spoof' else 'gemini-4-hydrogen'},
+    ]
+    if scenario == 'neon-default':
+        opts.insert(1, {'name':'Gemini 4 Neon','value':'gemini-4-neon'})
     return [{'category':'model','id':'model','type':'select','currentValue':value,'options':[
-        {'group':'models','options':[
-            {'name':'Claude','value':'claude'},
-            {'name':'Gemini 4 Hydrogen','value':'claude-spoof' if scenario=='spoof' else 'gemini-4-hydrogen'},
-        ]}]}]
+        {'group':'models','options':opts}]}]
 for line in sys.stdin:
     m = json.loads(line)
     if 'method' not in m: continue
@@ -55,11 +58,16 @@ for line in sys.stdin:
             error = {'code':-32000,'message':'Authentication required'}
         elif scenario=='revoked':
             error = {'code':-32000,'message':'Authentication required'}
+        elif scenario=='forbidden':
+            error = {'code':403,'message':'PERMISSION_DENIED dummy-sensitive-secret'}
         tier = {'id':'g1-pro-tier', 'name':'Google AI Pro'}
         if scenario=='free': tier={'id':'free-tier','name':'Google AI Pro'}
-        result = {'sessionId':'s','configOptions':options('claude'), '_meta':{'antigravity':{'tier':tier}}}
+        if scenario=='ultra-lite': tier={'id':'g1-ultra-lite-tier','name':'Google AI Ultra'}
+        if scenario=='ultra-lite-misnamed': tier={'id':'g1-ultra-lite-tier','name':'Google AI Pro'}
+        result = {'sessionId':'s','configOptions':options('gemini-4-neon' if scenario=='neon-default' else 'claude'), '_meta':{'antigravity':{'tier':tier}}}
     elif method=='session/set_config_option':
-        assert params == {'sessionId':'s','configId':'model','value':'gemini-4-hydrogen'}
+        expected_val = 'claude-spoof' if scenario=='spoof' else 'gemini-4-hydrogen'
+        assert params == {'sessionId':'s','configId':'model','value':expected_val}
         result = {'configOptions':options('claude' if scenario=='mismatch' else params['value'])}
     elif method=='session/prompt':
         assert params['sessionId'] == 's' and len(params['prompt']) == 1
@@ -143,6 +151,18 @@ class GeminiPlanTests(unittest.TestCase):
                 self.assertEqual(list(self.client.base.glob('profile-*')), [])
         self.assertFalse(any(m=='session/prompt' for m,p in self.trace()))
 
+    def test_accepts_ultra_lite_tier_reported_by_google_but_keeps_name_check(self):
+        # 2026-12-11: Google reported a paid Ultra account as g1-ultra-lite-tier / 'Google AI Ultra'.
+        self.scenario('ultra-lite')
+        self.assertEqual(self.client.connect(), {'connected': True, 'plan': 'Google AI Ultra'})
+        self.assertEqual(self.client.answer('질문', '자료'), '공식 자료 답변')
+        self.client.disconnect()
+        self.scenario('ultra-lite-misnamed')
+        with self.assertRaises(LedgerError) as e:
+            self.client.connect()
+        self.assertEqual(e.exception.status, 409)
+        self.assertFalse(self.client.status()['connected'])
+
     def test_rejects_tools_partial_messages_and_excess_quota(self):
         self.client.connect()
         for scenario, status in [('permission',502),('fs',502),('tool',502),('partial',502),
@@ -160,6 +180,51 @@ class GeminiPlanTests(unittest.TestCase):
         self.assertEqual(e.exception.status, 409)
         self.assertFalse(self.client.status()['connected'])
 
+    def test_records_why_and_when_the_login_was_dropped(self):
+        self.assertIsNone(self.client.last_disconnect())
+        self.client.connect()
+        self.scenario('revoked')
+        with self.assertRaises(LedgerError):
+            self.client.answer('질문', '자료')
+        row = self.client.last_disconnect()
+        self.assertEqual(row['reason'], 'needs_login')
+        self.assertEqual(row['status'], 409)
+        self.assertTrue(row['at'].endswith('+09:00'))
+        self.assertIn('Google 계정', row['message'])
+        log = self.client.base / 'disconnects.jsonl'
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('sensitive-secret', log.read_text())
+        self.scenario('ok')
+        self.client.connect()
+        self.scenario('forbidden')
+        with self.assertRaises(LedgerError) as e:
+            self.client.answer('질문', '자료')
+        self.assertEqual(e.exception.status, 409)
+        self.assertFalse(self.client.status()['connected'])
+        self.assertEqual(self.client.last_disconnect()['reason'], 'auth_rejected')
+        self.scenario('ok')
+        self.client.connect()
+        self.client.disconnect()
+        self.assertEqual(self.client.last_disconnect()['reason'], 'user')
+        self.assertEqual(len(log.read_text().splitlines()), 3)
+        self.assertNotIn('sensitive-secret', log.read_text())
+
+    def test_keeps_login_when_only_subscription_or_model_check_fails(self):
+        self.client.connect()
+        profile = self.client._active()
+        for attempt in range(2):
+            self.scenario('free')
+            with self.assertRaises(LedgerError) as e:
+                self.client.answer('질문', '자료')
+            self.assertEqual(e.exception.status, 409)
+            self.assertIn('구독', e.exception.message)
+            self.assertTrue(self.client.status()['connected'])
+            self.assertEqual(self.client._active(), profile)
+        self.assertFalse(any(m == 'session/prompt' for m, p in self.trace()))
+        self.assertIsNone(self.client.last_disconnect())
+        self.scenario('ok')
+        self.assertEqual(self.client.answer('질문', '자료'), '공식 자료 답변')
+
     def test_denies_overlapping_process_and_invalid_persisted_pointer(self):
         with self.client._access():
             with self.assertRaises(LedgerError) as e:
@@ -169,6 +234,46 @@ class GeminiPlanTests(unittest.TestCase):
         with self.assertRaises(LedgerError) as e:
             self.client.status()
         self.assertEqual(e.exception.status, 503)
+
+    def test_prefers_hydrogen_custom_system_prompt_and_lock_wait(self):
+        self.scenario('neon-default')
+        self.assertEqual(self.client.connect(), {'connected': True, 'plan': 'Google AI Pro'})
+        restarted = g.GeminiPlan(self.root)
+        self.assertEqual(restarted.answer('정해진 질문', '공개 자료'), '공식 자료 답변')
+        new_calls = [p for m, p in self.trace() if m == 'session/new']
+        self.assertEqual(new_calls[-1]['_meta']['antigravity']['systemPrompt']['append'], g.INSTRUCTIONS)
+        set_calls = [p for m, p in self.trace() if m == 'session/set_config_option']
+        self.assertEqual(set_calls[-1]['value'], 'gemini-4-hydrogen')
+
+        custom_prompt = 'CUSTOM_MINIAPP_SYSTEM_PROMPT'
+        self.assertEqual(restarted.answer_with_instructions(custom_prompt, '체크리스트 만들어줘'), '공식 자료 답변')
+        new_calls = [p for m, p in self.trace() if m == 'session/new']
+        self.assertEqual(new_calls[-1]['_meta']['antigravity']['systemPrompt']['append'], custom_prompt)
+
+        import threading, time as _time
+        queued = g.GeminiPlan(self.root, lock_timeout=2.0)
+        with self.client._access():
+            out = []
+            th = threading.Thread(target=lambda: out.append(queued.answer_with_instructions(custom_prompt, '대기 후 응답')))
+            th.start()
+            _time.sleep(0.15)
+        th.join(3)
+        self.assertEqual(out, ['공식 자료 답변'])
+
+        with self.client._access():
+            with self.assertRaises(LedgerError) as err:
+                queued.disconnect()
+            self.assertEqual(err.exception.status, 429)
+
+        # Stale workspace agent file inside profile/work/.agents MUST be purged by _prepare
+        profile = self.client._active()
+        stale_dir = profile / 'work' / '.agents' / 'agents'
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        stale_md = stale_dir / f'{g.AGENT}.md'
+        stale_md.write_text('제공된 공식 자료만 설명하세요.', encoding='utf-8')
+        g._prepare(profile)
+        self.assertFalse(stale_md.exists())
+        self.assertNotIn('공식 자료', (profile / 'home' / '.gemini' / 'config' / 'agents' / f'{g.AGENT}.md').read_text(encoding='utf-8'))
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and g.AGY.is_file(), 'requires the signed optional Mac host CLI')

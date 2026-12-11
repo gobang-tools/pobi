@@ -59,10 +59,10 @@ class _FakeDriver:
         self.observe_light_calls += 1
         return {**self.state, 'screenshot_b64': None, 'running': self.running}
 
-    def click(self, target_id):
+    def click(self, target_id, guard=None):
         return dict(self.state)
 
-    def fill(self, target_id, value, *, submit=False):
+    def fill(self, target_id, value, *, submit=False, guard=None):
         return dict(self.state)
 
     def focus_window(self):
@@ -133,7 +133,7 @@ class Stage4IntegrationTests(unittest.TestCase):
             client.answer_with_instructions.return_value = json.dumps({
                 'decision': 'click', 'target_id': 0, 'value': None, 'reason': '이동',
             })
-            driver.click = lambda _tid: {
+            driver.click = lambda _tid, guard=None: {
                 'url': 'https://other-external.example.net/',
                 'title': '외부',
                 'excerpt': '다른 사이트',
@@ -320,7 +320,7 @@ class Stage4IntegrationTests(unittest.TestCase):
                         'screenshot_b64': 'KORAIL_LIST_SHOT',
                     }
 
-                def click(self, target_id):
+                def click(self, target_id, guard=None):
                     self.step = 'pre_checkout'
                     return self.observe()
 

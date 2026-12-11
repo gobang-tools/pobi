@@ -4,6 +4,7 @@ import threading
 
 from agent_chat import build_agent_instructions, parse_agent_response
 from free_chat import validate_free_request
+from harness_constitution import infer_korean_implicit_context
 from ledger import LedgerError
 
 
@@ -24,19 +25,62 @@ def plan_errors(provider="chatgpt"):
 
 
 class SubscriptionChat:
-    def __init__(self, root, provider='chatgpt'):
+    def __init__(
+        self,
+        root,
+        provider='chatgpt',
+        *,
+        model: str | None = None,
+        lock_timeout: float = 0.0,
+        max_waiters: int = 8,
+    ):
         self.name = {'chatgpt': 'ChatGPT', 'gemini': 'Gemini', 'openclaw': 'OpenClaw'}[provider]
         self.provider = provider
         self.root = root
+        self.model = model
+        self.lock_timeout = max(0.0, float(lock_timeout))
+        self.max_waiters = max(0, int(max_waiters))
         self._operation = threading.Lock()
         self._state = threading.Lock()
+        self._waiters = 0
         self._connecting = False
         self._connection_error = None
 
+    @contextmanager
+    def _acquire_call(self, timeout: float | None = None):
+        eff = self.lock_timeout if timeout is None else max(0.0, float(timeout))
+        if eff <= 0:
+            if not self._operation.acquire(blocking=False):
+                raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
+            try:
+                yield
+            finally:
+                self._operation.release()
+            return
+        with self._state:
+            if self._connecting or (self._operation.locked() and self._waiters >= self.max_waiters):
+                raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
+            self._waiters += 1
+        try:
+            acquired = self._operation.acquire(timeout=eff)
+        finally:
+            with self._state:
+                self._waiters = max(0, self._waiters - 1)
+        if not acquired:
+            raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
+        try:
+            yield
+        finally:
+            self._operation.release()
+
     def _client(self):
         if self.provider == 'gemini':
-            from gemini_plan import GeminiPlan
-            return GeminiPlan(self.root)
+            from gemini_plan import DEFAULT_MODEL, GeminiPlan
+            return GeminiPlan(
+                self.root,
+                preferred_model=self.model or DEFAULT_MODEL,
+                lock_timeout=self.lock_timeout,
+            )
         if self.provider == 'openclaw':
             from openclaw_plan import OpenClawPlan
             return OpenClawPlan(self.root)
@@ -129,9 +173,7 @@ class SubscriptionChat:
 
     def answer(self, data):
         from chat_sources import public_request
-        if not self._operation.acquire(blocking=False):
-            raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
-        try:
+        with self._acquire_call():
             client = self._client()
             if not client.status()['connected']:
                 raise LedgerError(409, f'먼저 포비에 {self.name} 구독을 연결해 주세요.')
@@ -141,28 +183,20 @@ class SubscriptionChat:
             else:
                 question, facts = public_request(data)
             return client.answer(question, facts)
-        finally:
-            self._operation.release()
 
     def answer_free(self, data):
         """Validate an opt-in general prompt before locking or calling the connected subscription."""
         prompt, history = validate_free_request(data)
-        if not self._operation.acquire(blocking=False):
-            raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
-        try:
+        with self._acquire_call():
             client = self._client()
             if not client.status()['connected']:
                 raise LedgerError(409, f'먼저 포비에 {self.name} 구독을 연결해 주세요.')
             return client.answer_free(prompt, history)
-        finally:
-            self._operation.release()
 
     def answer_agent(self, data, *, readiness_items=None, memory=None, custom_sites=None):
         """Validate a prompt, inject Mac tool readiness + owner prefs/memory, and return a sanitized answer + optional action."""
         prompt, history = validate_free_request(data)
-        if not self._operation.acquire(blocking=False):
-            raise LedgerError(429, '진행 중인 답변이나 연결을 마친 뒤 다시 물어봐 주세요.')
-        try:
+        with self._acquire_call():
             client = self._client()
             if not client.status()['connected']:
                 raise LedgerError(409, f'먼저 포비에 {self.name} 구독을 연결해 주세요.')
@@ -170,17 +204,26 @@ class SubscriptionChat:
             next_bus = memory.next_favorite_bus() if memory is not None else None
             recent_facts = memory.recent_facts(limit=5) if memory is not None else None
             extra_sites = custom_sites.get_map() if custom_sites is not None else None
+            implicit = infer_korean_implicit_context(prompt, prefs=prefs, recent_facts=recent_facts)
             instructions = build_agent_instructions(
                 readiness_items,
                 prefs=prefs,
                 next_bus=next_bus,
                 recent_facts=recent_facts,
                 extra_sites=extra_sites,
+                implicit_context=implicit,
             )
             raw = client.answer_with_instructions(instructions, prompt, history)
-            parsed = parse_agent_response(raw, extra_sites=extra_sites)
+            parsed = parse_agent_response(raw, extra_sites=extra_sites, prompt=prompt, history=history)
             if memory is not None:
                 memory.flush_turn(prompt, parsed['answer'], parsed.get('action'))
             return parsed
-        finally:
-            self._operation.release()
+
+    def generate_structured(self, instructions: str, prompt: str, *, lock_timeout: float | None = None) -> str:
+        """Run an instruction-guided generation while holding the single-owner provider lock."""
+        eff_timeout = max(60.0, self.lock_timeout) if lock_timeout is None else lock_timeout
+        with self._acquire_call(timeout=eff_timeout), plan_errors(self.provider):
+            client = self._client()
+            if not client.status().get('connected'):
+                raise LedgerError(409, f'먼저 포비에 {self.name} 구독을 연결해 주세요.')
+            return client.answer_with_instructions(instructions, prompt)

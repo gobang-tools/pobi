@@ -6,6 +6,7 @@ enum ChatProvider {
   chatgpt('ChatGPT'),
   gemini('Gemini'),
   openclaw('OpenClaw'),
+  hub('무료·로컬 AI 허브'),
   claude('Claude');
 
   const ChatProvider(this.label);
@@ -32,6 +33,15 @@ Future<ChatProvider?> chooseChatProvider(
       selected == ChatProvider.gemini
           ? Icons.check_rounded
           : Icons.auto_awesome_outlined,
+    ),
+    (
+      ChatProvider.hub,
+      selected == ChatProvider.hub
+          ? '선택됨 · Groq·Gemini 무료 체인 · 로컬 Gemma 4 E4B · MCP 허브'
+          : 'Groq·Gemini 무료 체인 · 로컬 젬마 이포비(Gemma 4 E4B) · MCP 허브',
+      selected == ChatProvider.hub
+          ? Icons.check_rounded
+          : Icons.bolt_rounded,
     ),
     (
       ChatProvider.openclaw,

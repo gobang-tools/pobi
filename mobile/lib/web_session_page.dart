@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'browser_turn_note.dart';
 import 'design.dart';
 import 'desk.dart';
 import 'rail_booking.dart';
+import 'web_handoff.dart';
 
 const _defaultSitePresets = <(String id, String label, bool custom, bool loggedIn)>[
   ('catchtable', '캐치테이블', false, false),
@@ -31,10 +33,20 @@ const _defaultSitePresets = <(String id, String label, bool custom, bool loggedI
   ('gov24', '정부24', false, false),
   ('yeyak_seoul', '서울시 공공예약', false, false),
   ('tabling', '테이블링', false, false),
+  ('kakao_map', '카카오맵', false, false),
+  ('kakao_booking', '카카오 예약하기', false, false),
 ];
 
+/// The name the app shows for a web-agent site id ('naver_booking' → '네이버 예약·플레이스').
+String webSiteLabel(String id) {
+  for (final s in _defaultSitePresets) {
+    if (s.$1 == id) return s.$2;
+  }
+  return id.startsWith('custom_') ? '등록한 사이트' : id;
+}
+
 const _siteCategories = <(String title, List<String> ids)>[
-  ('네이버·포털', ['naver_booking', 'naver_shopping', 'naver_search']),
+  ('네이버·포털', ['naver_booking', 'naver_shopping', 'naver_search', 'kakao_booking', 'kakao_map']),
   ('예약·교통', ['catchtable', 'tabling', 'korail', 'srt', 'kobus', 'tmoney_bus']),
   ('장보기·커머스', ['coupang', '11st', 'gmarket', 'kurly', 'daisomall', 'oliveyoung', 'musinsa', 'ohouse']),
   ('티켓·공공', ['cgv', 'yes24_ticket', 'interpark_ticket', 'gov24', 'yeyak_seoul']),
@@ -50,6 +62,7 @@ class WebSessionPage extends StatefulWidget {
     this.provider = 'gemini',
     this.autoRunGoal = false,
     this.onResult,
+    this.onStopped,
     this.canCheckRemoteScreen,
     this.openRemoteScreenFn,
     this.gatePollInterval = const Duration(seconds: 3),
@@ -62,6 +75,10 @@ class WebSessionPage extends StatefulWidget {
   final String provider;
   final bool autoRunGoal;
   final ValueChanged<String>? onResult;
+
+  /// Called once for each new way a run stops short of done (a gate, a changed
+  /// screen, a confirm step, a sold-out train or a Layer-3 refusal).
+  final ValueChanged<Layer3Stop>? onStopped;
   final Future<bool> Function()? canCheckRemoteScreen;
   final Future<bool> Function(String host)? openRemoteScreenFn;
   final Duration gatePollInterval;
@@ -91,8 +108,12 @@ class _WebSessionPageState extends State<WebSessionPage> {
   bool _steering = false;
   bool _canLaunchVnc = false;
   int _ttlDays = 14;
+  String _preferredPay = 'naver_pay';
   String? _error, _acted, _reason, _stepsSummary;
   Json? _observation;
+  // Set while a server makes this open wait for its turn at the Mac Chrome.
+  int? _waitPosition;
+  bool _waitCancelled = false;
 
   Timer? _gateTimer;
   Timer? _progressTimer;
@@ -104,6 +125,17 @@ class _WebSessionPageState extends State<WebSessionPage> {
   bool _showAllSites = false;
   bool _showSitesWhenOpen = false;
   bool _autoGoalTriggered = false;
+  Layer3Stop? _stop;
+  final _reportedStops = <String>{};
+
+  /// Reads [res] for a stop, keeps it for the phone button, and tells the chat once.
+  void _noteStop(Json res) {
+    final stop = layer3StopFrom(res, site: _site, query: _query.text.trim());
+    setState(() => _stop = stop);
+    if (stop != null && _reportedStops.add(layer3StopKey(stop))) {
+      widget.onStopped?.call(stop);
+    }
+  }
 
   @override
   void initState() {
@@ -123,7 +155,20 @@ class _WebSessionPageState extends State<WebSessionPage> {
       if (mounted) setState(() => _canLaunchVnc = vncOk);
     } catch (_) {}
     if (!widget.desk.paired) return;
-    await _loadSites();
+    await Future.wait([
+      _loadSites(),
+      _loadPayPrefs(),
+    ]);
+  }
+
+  Future<void> _loadPayPrefs() async {
+    try {
+      final res = await widget.desk.memoryPrefs();
+      final prefs = res['prefs'];
+      if (mounted && prefs is Map && prefs['preferred_pay'] is String) {
+        setState(() => _preferredPay = prefs['preferred_pay'] as String);
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadSites() async {
@@ -163,7 +208,10 @@ class _WebSessionPageState extends State<WebSessionPage> {
   @override
   void dispose() {
     _stopGatePolling();
-    _stopProgressPolling();
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    _progressPollInFlight = false;
+    _liveProgress = null;
     _query.dispose();
     _goal.dispose();
     _steer.dispose();
@@ -205,12 +253,18 @@ class _WebSessionPageState extends State<WebSessionPage> {
   Future<void> _backTab() => _run(() async {
     final res = await widget.desk.webSession('back_tab', {});
     if (!mounted) return;
-    setState(() {
-      _observation = res;
-      _acted = '가격비교 목록으로 돌아왔어요.';
-      _reason = null;
-    });
-    _syncGateWatcher(res);
+    if (res['backed'] == true && res['snapshot_id'] is String) {
+      setState(() {
+        _observation = res;
+        _acted = '가격비교 목록으로 돌아왔어요.';
+        _reason = null;
+      });
+      _syncGateWatcher(res);
+    } else {
+      setState(() {
+        _reason = '돌아갈 이전 탭이 없어요.';
+      });
+    }
   });
 
   void _syncGateWatcher(Json? obs) {
@@ -232,7 +286,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
   }
 
   Future<void> _pollGateStatus() async {
-    if (!mounted || _gatePollInFlight) return;
+    if (!mounted || _gatePollInFlight || _busy || _gateTimer == null) return;
     if (_gateTicks >= 30) {
       _stopGatePolling();
       if (mounted) setState(() => _gatePollingPaused = true);
@@ -242,11 +296,15 @@ class _WebSessionPageState extends State<WebSessionPage> {
     _gatePollInFlight = true;
     try {
       final res = await widget.desk.webSession('gate_status');
-      if (!mounted) return;
+      if (!mounted || _gateTimer == null) return;
       if (res['gate'] == null) {
         _stopGatePolling();
         _gatePollingPaused = false;
-        await _observe();
+        if (res['running'] == true) {
+          await _observe();
+        } else {
+          setState(() {});
+        }
       } else {
         setState(() {});
       }
@@ -268,7 +326,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
       await task();
     } on Problem catch (e) {
       if (mounted) setState(() => _error = e.message);
-    } on Exception {
+    } catch (_) {
       if (mounted) setState(() => _error = '맥 전용 Chrome에서 응답을 받지 못했어요.');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -279,12 +337,28 @@ class _WebSessionPageState extends State<WebSessionPage> {
     Json? opened;
     await _run(() async {
       final goalText = _goal.text.trim();
-      final res = await widget.desk.webSession('open', {
-        'site': _site,
-        if (_query.text.trim().isNotEmpty) 'query': _query.text.trim(),
-        if (goalText.isNotEmpty)
-          'goal': goalText.length <= 200 ? goalText : goalText.substring(0, 200),
-      });
+      _waitCancelled = false;
+      final Json res;
+      try {
+        res = await widget.desk.openWebSession(
+          {
+            'site': _site,
+            if (_query.text.trim().isNotEmpty) 'query': _query.text.trim(),
+            if (goalText.isNotEmpty)
+              'goal': goalText.length <= 200
+                  ? goalText
+                  : goalText.substring(0, 200),
+          },
+          onWait: (position) {
+            if (mounted) setState(() => _waitPosition = position);
+          },
+          isCancelled: () => _waitCancelled || !mounted,
+        );
+      } finally {
+        if (mounted && _waitPosition != null) {
+          setState(() => _waitPosition = null);
+        }
+      }
       if (!mounted) return;
       opened = res;
       setState(() {
@@ -296,6 +370,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
         _showSitesWhenOpen = false;
       });
       _syncGateWatcher(res);
+      _noteStop(res);
       unawaited(_loadSites());
     });
     if (mounted &&
@@ -510,12 +585,13 @@ class _WebSessionPageState extends State<WebSessionPage> {
         if (approved) 'approved': true,
       });
       if (!mounted) return;
-      final fresh = res['observation'] as Json?;
-      final acted = res['acted'] as String?;
+      final rawObs = res['observation'];
+      final fresh = rawObs is Map ? Map<String, dynamic>.from(rawObs) : null;
+      final acted = res['acted'] is String ? res['acted'] as String : null;
       setState(() {
         if (fresh != null) _observation = fresh;
         _acted = acted;
-        _reason = res['reason'] as String?;
+        _reason = res['reason'] is String ? res['reason'] as String : null;
       });
       _syncGateWatcher(fresh);
       if (approved && acted != null) {
@@ -545,11 +621,12 @@ class _WebSessionPageState extends State<WebSessionPage> {
         'submit': true,
       });
       if (!mounted) return;
-      final fresh = res['observation'] as Json?;
+      final rawObs = res['observation'];
+      final fresh = rawObs is Map ? Map<String, dynamic>.from(rawObs) : null;
       setState(() {
         _observation = fresh ?? _observation;
-        _acted = res['acted'] as String?;
-        _reason = res['reason'] as String?;
+        _acted = res['acted'] is String ? res['acted'] as String : null;
+        _reason = res['reason'] is String ? res['reason'] as String : null;
       });
       _syncGateWatcher(fresh);
     });
@@ -574,7 +651,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
           'goal': goal,
           'provider': widget.provider,
           if (autoLoop) 'max_steps': 4,
-          if (autoLoop) 'site': _site,
+          'site': _site,
         });
         if (!mounted) return;
         final steps = res['steps'];
@@ -582,7 +659,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
         if (steps is List && steps.isNotEmpty) {
           final lines = <String>[];
           for (final item in steps) {
-            if (item is Json) {
+            if (item is Map) {
               final num = item['step'] ?? '';
               final desc = item['acted'] ?? item['reason'] ?? '';
               if ('$desc'.isNotEmpty) lines.add('$num단계: $desc');
@@ -590,17 +667,19 @@ class _WebSessionPageState extends State<WebSessionPage> {
           }
           if (lines.isNotEmpty) summary = '진행 단계 · ${lines.join(' / ')}';
         }
-        final fresh = res['observation'] as Json?;
+        final rawObs = res['observation'];
+        final fresh = rawObs is Map ? Map<String, dynamic>.from(rawObs) : null;
         setState(() {
           _observation = fresh ?? _observation;
-          _acted = res['acted'] as String?;
-          _reason = res['reason'] as String?;
+          _acted = res['acted'] is String ? res['acted'] as String : null;
+          _reason = res['reason'] is String ? res['reason'] as String : null;
           _stepsSummary = summary;
           _liveProgress = null;
         });
         _syncGateWatcher(fresh ?? _observation);
-        if (res['pending_approval'] is Json) {
-          pendingApproval = res['pending_approval'] as Json;
+        _noteStop(res);
+        if (res['pending_approval'] is Map) {
+          pendingApproval = Map<String, dynamic>.from(res['pending_approval'] as Map);
         }
       } finally {
         _stopProgressPolling();
@@ -661,16 +740,17 @@ class _WebSessionPageState extends State<WebSessionPage> {
   Widget _buildRailAnalysisCard(Json rail, List<Json> buttons) {
     final status = '${rail['status'] ?? ''}';
     final headline = '${rail['headline'] ?? '열차 조회 요약'}';
-    final soldOutReason = rail['sold_out_reason'] as String?;
-    final summary = rail['summary'] as String?;
-    final deadline = (rail['payment_deadline'] as String?)?.trim() ?? '';
-    final seatDetail = (rail['seat_detail'] as String?)?.trim() ?? '';
-    final multiHoldWarn = (rail['multi_hold_warning'] as String?)?.trim() ?? '';
-    final nextAvail = rail['next_available'] is Json ? rail['next_available'] as Json : null;
+    final soldOutReason = rail['sold_out_reason'] is String ? rail['sold_out_reason'] as String : null;
+    final summary = rail['summary'] is String ? rail['summary'] as String : null;
+    final deadline = rail['payment_deadline'] is String ? (rail['payment_deadline'] as String).trim() : '';
+    final seatDetail = rail['seat_detail'] is String ? (rail['seat_detail'] as String).trim() : '';
+    final multiHoldWarn = rail['multi_hold_warning'] is String ? (rail['multi_hold_warning'] as String).trim() : '';
+    final nextAvail = rail['next_available'] is Map ? Map<String, dynamic>.from(rail['next_available'] as Map) : null;
     final alts = (rail['alternatives'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     final isSoldOut = status == 'sold_out' || status == 'waitlist_only';
     final isPreCheckout = status == 'pre_checkout';
-    final hostLower = ((_observation?['host'] as String?) ?? '').toLowerCase();
+    final hostRaw = _observation?['host'];
+    final hostLower = (hostRaw is String ? hostRaw : '').toLowerCase();
     final isSrt = _site == 'srt' || hostLower.contains('srail');
 
     Json? matchedButton;
@@ -885,11 +965,31 @@ class _WebSessionPageState extends State<WebSessionPage> {
               ),
             ],
             const SizedBox(height: 8),
-            OutlinedButton.icon(
-              key: const ValueKey('naver-map-open-btn'),
-              onPressed: () => Desk.openNaverMap(query: venue),
-              icon: const Icon(Icons.map_outlined, size: 17),
-              label: const Text('네이버 지도로 위치·길찾기'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  key: const ValueKey('naver-map-open-btn'),
+                  onPressed: () => launchOrNotify(
+                    context,
+                    () => Desk.openNaverMap(query: venue),
+                    '네이버 지도를 열 수 없어요. 기기에 앱이나 브라우저가 있는지 확인해 주세요.',
+                  ),
+                  icon: const Icon(Icons.map_outlined, size: 17),
+                  label: const Text('네이버 지도로 위치·길찾기'),
+                ),
+                OutlinedButton.icon(
+                  key: const ValueKey('kakao-map-open-btn'),
+                  onPressed: () => launchOrNotify(
+                    context,
+                    () => Desk.openKakaoMap(query: venue),
+                    '카카오맵을 열 수 없어요. 기기에 앱이나 브라우저가 있는지 확인해 주세요.',
+                  ),
+                  icon: const Icon(Icons.place_outlined, size: 17),
+                  label: const Text('카카오맵 열기'),
+                ),
+              ],
             ),
           ],
         ),
@@ -898,8 +998,8 @@ class _WebSessionPageState extends State<WebSessionPage> {
   }
 
   Widget _buildNaverShoppingCard(Json shop, List<Json> buttons) {
-    final adCount = (shop['sponsored_filtered_count'] as int?) ?? 0;
-    final rawOffers = (shop['offers'] as List?)?.cast<Json>() ?? const <Json>[];
+    final adCount = shop['sponsored_filtered_count'] is num ? (shop['sponsored_filtered_count'] as num).toInt() : 0;
+    final rawOffers = (shop['offers'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     final offers = rawOffers.where((o) => o['is_sponsored'] != true).take(4).toList();
     return Card(
       key: const ValueKey('naver-shopping-card'),
@@ -946,8 +1046,8 @@ class _WebSessionPageState extends State<WebSessionPage> {
                     Expanded(
                       child: Text(
                         '${o['vendor'] ?? '판매처'} · ${o['effective_total_krw'] ?? o['price_krw']}원'
-                        '${(o['delivery_badge'] as String?)?.isNotEmpty == true ? ' (${o['delivery_badge']})' : ''}'
-                        '${((o['npay_points_krw'] as int?) ?? 0) > 0 ? ' · N페이 +${o['npay_points_krw']}원' : ''}',
+                        '${o['delivery_badge'] is String && (o['delivery_badge'] as String).isNotEmpty ? ' (${o['delivery_badge']})' : ''}'
+                        '${(o['npay_points_krw'] is num ? (o['npay_points_krw'] as num).toInt() : 0) > 0 ? ' · N페이 +${o['npay_points_krw']}원' : ''}',
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -971,8 +1071,8 @@ class _WebSessionPageState extends State<WebSessionPage> {
   }
 
   Widget _buildNaverSearchCard(Json search) {
-    final adCount = (search['ad_filtered_count'] as int?) ?? 0;
-    final cards = (search['cards'] as List?)?.cast<Json>() ?? const <Json>[];
+    final adCount = search['ad_filtered_count'] is num ? (search['ad_filtered_count'] as num).toInt() : 0;
+    final cards = (search['cards'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     return Card(
       key: const ValueKey('naver-search-card'),
       color: paper,
@@ -1022,11 +1122,66 @@ class _WebSessionPageState extends State<WebSessionPage> {
     );
   }
 
+  Widget _buildPayCompanionBar() {
+    final ordered = <(String id, String label, String emoji)>[
+      ('naver_pay', '네이버페이 열기', '🟢'),
+      ('kakao_pay', '카카오페이 열기', '🟡'),
+      ('toss_pay', '토스페이 열기', '🔵'),
+    ]..sort((a, b) => a.$1 == _preferredPay ? -1 : b.$1 == _preferredPay ? 1 : 0);
+
+    return Container(
+      key: const ValueKey('pay-companion-bar'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: paper,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: blueHighlight),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '결제 비밀번호·카드 저장 없음 · 내 폰 간편결제 바로 열기',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: ink),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final item in ordered)
+                item.$1 == _preferredPay
+                    ? FilledButton.tonal(
+                        key: ValueKey('pay-handoff-${item.$1}'),
+                        onPressed: () => launchOrNotify(
+                          context,
+                          () => Desk.openPayCompanion(item.$1),
+                          '해당 페이 앱을 열 수 없어요. 기기에 앱이 설치되어 있는지 확인해 주세요.',
+                        ),
+                        child: Text('${item.$3} ${item.$2} (선호)'),
+                      )
+                    : OutlinedButton(
+                        key: ValueKey('pay-handoff-${item.$1}'),
+                        onPressed: () => launchOrNotify(
+                          context,
+                          () => Desk.openPayCompanion(item.$1),
+                          '해당 페이 앱을 열 수 없어요. 기기에 앱이 설치되어 있는지 확인해 주세요.',
+                        ),
+                        child: Text('${item.$3} ${item.$2}'),
+                      ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHumanHandoffCard(String gate, String? host, {Json? obs}) {
     final pureHost = widget.desk.serverPureHost;
     final remaining = (90 - _gateTicks * 3).clamp(0, 90);
     final isCoupangAntiBot = obs?['anti_bot_vendor'] == 'coupang';
-    final fallbackVendors = (obs?['fallback_vendors'] as List?)?.cast<Json>() ?? const <Json>[];
+    final fallbackVendors = (obs?['fallback_vendors'] as List?)?.whereType<Json>().toList() ?? const <Json>[];
     return Card(
       key: const ValueKey('human-handoff-card'),
       color: blueTint,
@@ -1053,6 +1208,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
             ),
             const SizedBox(height: 6),
             Text(_gateMessage(gate), style: const TextStyle(fontSize: 13, height: 1.4)),
+            if (gate == 'payment') _buildPayCompanionBar(),
             if (isCoupangAntiBot) ...[
               const SizedBox(height: 10),
               Container(
@@ -1177,6 +1333,11 @@ class _WebSessionPageState extends State<WebSessionPage> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
               children: [
                 if (_busy) const LinearProgressIndicator(semanticsLabel: '처리 중'),
+                ...browserTurnNote(
+                  position: _waitPosition,
+                  cancelled: _waitCancelled,
+                  onCancel: () => setState(() => _waitCancelled = true),
+                ),
                 if (_liveProgress != null && _liveProgress!['active'] == true) ...[
                   const SizedBox(height: 8),
                   Container(
@@ -1367,6 +1528,15 @@ class _WebSessionPageState extends State<WebSessionPage> {
                   const SizedBox(height: 10),
                   Note([?_acted, ?_reason, ?_stepsSummary].join('\n')),
                 ],
+                if (_stop?.handoffUrl case final url?) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const ValueKey('web-session-phone-handoff'),
+                    onPressed: () => openWebHandoffOrTell(context, url),
+                    icon: const Icon(Icons.smartphone_rounded, size: 18),
+                    label: Text(phoneHandoffLabel),
+                  ),
+                ],
                 if (obs != null) ...[
                   const SizedBox(height: 14),
                   if (gate != null) ...[
@@ -1386,7 +1556,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        if ((obs['host'] as String?)?.isNotEmpty == true)
+                        if (obs['host'] is String && (obs['host'] as String).isNotEmpty)
                           Text(
                             '${obs['host']}',
                             style: const TextStyle(color: dim, fontSize: 12),
@@ -1434,7 +1604,7 @@ class _WebSessionPageState extends State<WebSessionPage> {
                             ),
                           ),
                         ],
-                        if ((obs['excerpt'] as String?)?.isNotEmpty == true) ...[
+                        if (obs['excerpt'] is String && (obs['excerpt'] as String).isNotEmpty) ...[
                           const SizedBox(height: 10),
                           Text(
                             '${obs['excerpt']}',
@@ -1444,21 +1614,21 @@ class _WebSessionPageState extends State<WebSessionPage> {
                       ],
                     ),
                   ),
-                  if (obs['rail_analysis'] is Json) ...[
+                  if (obs['rail_analysis'] is Map) ...[
                     const SizedBox(height: 10),
-                    _buildRailAnalysisCard(obs['rail_analysis'] as Json, buttons),
+                    _buildRailAnalysisCard(Map<String, dynamic>.from(obs['rail_analysis'] as Map), buttons),
                   ],
-                  if (obs['naver_booking_analysis'] is Json) ...[
+                  if (obs['naver_booking_analysis'] is Map) ...[
                     const SizedBox(height: 10),
-                    _buildNaverBookingCard(obs['naver_booking_analysis'] as Json),
+                    _buildNaverBookingCard(Map<String, dynamic>.from(obs['naver_booking_analysis'] as Map)),
                   ],
-                  if (obs['naver_shopping_analysis'] is Json) ...[
+                  if (obs['naver_shopping_analysis'] is Map) ...[
                     const SizedBox(height: 10),
-                    _buildNaverShoppingCard(obs['naver_shopping_analysis'] as Json, buttons),
+                    _buildNaverShoppingCard(Map<String, dynamic>.from(obs['naver_shopping_analysis'] as Map), buttons),
                   ],
-                  if (obs['naver_search_analysis'] is Json) ...[
+                  if (obs['naver_search_analysis'] is Map) ...[
                     const SizedBox(height: 10),
-                    _buildNaverSearchCard(obs['naver_search_analysis'] as Json),
+                    _buildNaverSearchCard(Map<String, dynamic>.from(obs['naver_search_analysis'] as Map)),
                   ],
                   if (gate == null) ...[
                     const Heading('AI로 다음 단계 진행'),

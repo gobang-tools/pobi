@@ -5,12 +5,13 @@ from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
+import sqlite3
 import threading
 
 from agent_memory import KST, AgentMemory, _atomic_write_json_0600
 from event_catalog import EVENTS
 from ledger import LedgerError
-from reservation_ledger import ReservationLedger, detect_schedule_conflicts
+from reservation_ledger import ReservationLedger, detect_schedule_conflicts, parse_kst_iso
 
 
 class BriefingManager:
@@ -26,6 +27,7 @@ class BriefingManager:
         applications=None,
         events_catalog: dict | None = None,
         ledger: ReservationLedger | None = None,
+        delegations=None,
     ):
         self.root = Path(root)
         self.path = self.root / 'briefing_state.json'
@@ -35,6 +37,7 @@ class BriefingManager:
         self.applications = applications
         self.events_catalog = EVENTS if events_catalog is None else events_catalog
         self.ledger = ledger if ledger is not None else ReservationLedger(self.root)
+        self.delegations = delegations
         self._lock = threading.Lock()
 
     def _load_locked(self) -> dict:
@@ -55,7 +58,7 @@ class BriefingManager:
         try:
             res = self.dining.active_summary()
             return res if isinstance(res, dict) else {'confirmed': 0, 'booking_pending': 0, 'inquiry_pending': 0}
-        except (OSError, ValueError, RuntimeError) as exc:
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, LedgerError) as exc:
             logging.warning('Briefing dining summary skipped (%s)', type(exc).__name__)
             return {'confirmed': 0, 'booking_pending': 0, 'inquiry_pending': 0}
 
@@ -68,7 +71,7 @@ class BriefingManager:
                     app = ev.get('application')
                     if isinstance(app, dict) and app.get('state') in ('scheduled', 'prepared', 'needs_user'):
                         scheduled_count += 1
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (OSError, ValueError, RuntimeError, sqlite3.Error, LedgerError) as exc:
                 logging.warning('Briefing applications summary skipped (%s)', type(exc).__name__)
 
         closing_soon: list[dict] = []
@@ -110,7 +113,7 @@ class BriefingManager:
         if self.watches is not None:
             try:
                 watch_rows = list(self.watches.list_watches())
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (OSError, ValueError, RuntimeError, LedgerError) as exc:
                 logging.warning('Briefing watches skipped (%s)', type(exc).__name__)
         watching_count = sum(1 for r in watch_rows if r.get('state') == 'watching')
         ready_count = sum(1 for r in watch_rows if r.get('state') == 'ready_for_approval')
@@ -127,7 +130,7 @@ class BriefingManager:
             urgent_ready.append({
                 'id': str(r.get('id') or ''),
                 'site': str(r.get('site') or ''),
-                'title': str(r.get('label') or r.get('goal') or r.get('query') or '승인 대기 작업')[:60],
+                'title': str(r.get('title') or r.get('label') or r.get('goal') or r.get('query') or '승인 대기 작업')[:60],
                 'date': str(r.get('date') or ''),
                 'time': str(r.get('time') or ''),
                 'detail': str(r.get('last_summary') or r.get('goal') or '')[:100],
@@ -137,14 +140,14 @@ class BriefingManager:
         if self.ledger is not None:
             try:
                 schedule_slots.extend(self.ledger.upcoming_slots(now=ref_now))
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (OSError, ValueError, RuntimeError, LedgerError) as exc:
                 logging.warning('Briefing ledger slots skipped (%s)', type(exc).__name__)
         if self.dining is not None and hasattr(self.dining, 'upcoming_slots'):
             try:
                 dining_slots = self.dining.upcoming_slots()
                 if isinstance(dining_slots, list):
                     schedule_slots.extend(dining_slots)
-            except (OSError, ValueError, RuntimeError, TypeError) as exc:
+            except (OSError, ValueError, RuntimeError, TypeError, sqlite3.Error, LedgerError) as exc:
                 logging.warning('Briefing dining slots skipped (%s)', type(exc).__name__)
 
         bus_date = str(bus.get('date') or '').strip()
@@ -163,16 +166,26 @@ class BriefingManager:
                 continue
             wd, wt = str(r.get('date') or '').strip(), str(r.get('time') or '').strip()
             if len(wd) == 10 and len(wt) == 5:
+                if wd == bus_date and wt == bus_time and r.get('site') in ('kobus', 'tmoney_bus'):
+                    continue
                 schedule_slots.append({
                     'id': f"watch:{r.get('id', '')}",
                     'kind': 'watch',
-                    'title': str(r.get('label') or r.get('goal') or '승인 대기 일정')[:40],
+                    'title': str(r.get('title') or r.get('label') or r.get('goal') or '승인 대기 일정')[:40],
                     'start_at': f'{wd}T{wt}:00+09:00',
                     'location_query': '',
                     'status': 'ready_for_approval',
                 })
 
-        conflicts = detect_schedule_conflicts(schedule_slots, window_minutes=120)[:4]
+        win_low = ref_now - timedelta(hours=1)
+        win_high = ref_now + timedelta(days=14)
+        filtered_slots = []
+        for s in schedule_slots:
+            dt = parse_kst_iso(s.get('start_at'))
+            if dt is not None and win_low <= dt <= win_high:
+                filtered_slots.append(s)
+
+        conflicts = detect_schedule_conflicts(filtered_slots, window_minutes=120)[:4]
 
         bus_line = f"{bus.get('date', '')}({bus.get('weekday', '금요일')}) {bus.get('time', '18:00')} {bus.get('origin', '')}→{bus.get('destination', '')}".strip()
         summary_lines = [
@@ -186,6 +199,26 @@ class BriefingManager:
             summary_lines.append(f"마감 임박 행사: {first['title']} (D-{first['days_left']})")
         elif attention_count:
             summary_lines.append(f"직접 확인이 필요한 감시 항목 {attention_count}건이 있어요.")
+
+        delegation_summary = None
+        if self.delegations is not None and hasattr(self.delegations, 'status'):
+            try:
+                dst = self.delegations.status()
+                st_stats = dst.get('stats') if isinstance(dst, dict) else {}
+                overnight_done = int(st_stats.get('overnight_completed', 0))
+                need_app = int(st_stats.get('tasks_needs_approval', 0))
+                saved_min = int(st_stats.get('estimated_minutes_saved', 0))
+                delegation_summary = {
+                    'overnight_completed': overnight_done,
+                    'needs_approval': need_app,
+                    'estimated_minutes_saved': saved_min,
+                }
+                if overnight_done or need_app:
+                    summary_lines.append(
+                        f"야간·병렬 위임: 밤새 완료 {overnight_done}건 · 승인 대기 {need_app}건 (절약 {saved_min}분)"
+                    )
+            except Exception as exc:
+                logging.warning('Briefing delegations summary skipped (%s)', type(exc).__name__)
 
         with self._lock:
             state = self._load_locked()
@@ -210,6 +243,7 @@ class BriefingManager:
                     'active': event_active,
                     'closing_soon': closing_events,
                 },
+                'delegations': delegation_summary,
                 'finance_check_available': True,
                 'lines': summary_lines,
             }
@@ -233,6 +267,7 @@ class BriefingManager:
         digest = self.build_today(now=ref_now)
         with self._lock:
             state = self._load_locked()
+            digest['dismissed'] = state.get('dismissed_date') == today_str
             state['generated_date'] = today_str
             state['last_digest'] = digest
             self._save_locked(state)

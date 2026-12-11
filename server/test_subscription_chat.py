@@ -91,3 +91,50 @@ class SubscriptionTests(unittest.TestCase):
             self.provider.answer.assert_called_once()
         with self.assertRaises(LedgerError):
             self.chat.answer(hello)
+
+    def test_queued_lock_serializes_calls_and_enforces_max_waiters(self):
+        queued = SubscriptionChat(
+            self.chat.root,
+            'gemini',
+            model='gemini-4-hydrogen',
+            lock_timeout=3.0,
+            max_waiters=1,
+        )
+        self.assertEqual(queued.model, 'gemini-4-hydrogen')
+        started, release = threading.Event(), threading.Event()
+        provider = Mock()
+        provider.status.return_value = {'connected': True, 'plan': 'Google AI Pro'}
+        order = []
+
+        def slow_call(instructions, prompt, history=None):
+            order.append(prompt)
+            if prompt == 'first':
+                started.set()
+                self.assertTrue(release.wait(3))
+            return '{"answer": "완료:' + prompt + '", "action": null}'
+
+        provider.answer_with_instructions.side_effect = slow_call
+        with patch.object(queued, '_client', return_value=provider):
+            res1, res2 = [], []
+            t1 = threading.Thread(
+                target=lambda: res1.append(queued.answer_agent({'prompt': 'first', 'confirm_external': True})),
+            )
+            t1.start()
+            self.assertTrue(started.wait(2))
+            t2 = threading.Thread(
+                target=lambda: res2.append(queued.generate_structured('inst', 'second')),
+            )
+            t2.start()
+            # Wait until t2 is queued as the 1 waiting slot
+            deadline = threading.Event()
+            while queued._waiters < 1:
+                deadline.wait(0.01)
+            with self.assertRaises(LedgerError) as busy_err:
+                queued.answer_agent({'prompt': 'third', 'confirm_external': True})
+            self.assertEqual(busy_err.exception.status, 429)
+            release.set()
+            t1.join(3)
+            t2.join(3)
+        self.assertEqual(order, ['first', 'second'])
+        self.assertEqual(res1[0]['answer'], '완료:first')
+        self.assertEqual(res2[0], '{"answer": "완료:second", "action": null}')

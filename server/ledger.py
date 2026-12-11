@@ -71,9 +71,10 @@ CREATE TABLE IF NOT EXISTS mock_receipts (
 
 
 class LedgerError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, payload=None):
         self.status = status
         self.message = message
+        self.payload = dict(payload) if isinstance(payload, dict) else None
         super().__init__(message)
 
 

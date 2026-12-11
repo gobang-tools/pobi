@@ -6,6 +6,7 @@ import PhotosUI
 import Security
 import Speech
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 @main
@@ -13,6 +14,7 @@ import WebKit
   private let vault = "dev.pobi.mobile.private-state.v1"
   private let proofTag = Data("dev.pobi.mobile.biometric.v1".utf8)
   private var groceryPicker: AnyObject?
+  private var receiptPicker: AnyObject?
   private let keyQueue = DispatchQueue(label: "dev.pobi.private-key")
   private var speechChannel: FlutterMethodChannel?
   private var speechRecognizer: SFSpeechRecognizer?
@@ -20,6 +22,7 @@ import WebKit
   private var recognitionTask: SFSpeechRecognitionTask?
   private var audioEngine: AVAudioEngine?
   private var hasAudioTap = false
+  private var speechGeneration: Int = 0
 
   override func application(
     _ application: UIApplication,
@@ -71,6 +74,40 @@ import WebKit
               }
               let reader = FinanceDocumentController(html: html, portfolio: portfolio)
               owner.present(UINavigationController(rootViewController: reader), animated: true) { reply(nil) }
+            }
+            return
+          case "pickReceiptDocument":
+            let kind = (call.arguments as? String) ?? "photo"
+            DispatchQueue.main.async {
+              guard self.receiptPicker == nil,
+                    let owner = self.window?.rootViewController ??
+                      UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow })?.rootViewController }).first,
+                    owner.presentedViewController == nil else {
+                reply(FlutterError(code: "picker_unavailable", message: nil, details: nil))
+                return
+              }
+              let helper = ReceiptDocumentPicker { result in
+                self.receiptPicker = nil
+                reply(result)
+              }
+              self.receiptPicker = helper
+              if kind == "pdf" {
+                let types: [UTType] = [.pdf, .image, .plainText]
+                let docPicker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+                docPicker.allowsMultipleSelection = false
+                docPicker.delegate = helper
+                owner.present(docPicker, animated: true)
+              } else if #available(iOS 14, *) {
+                var config = PHPickerConfiguration()
+                config.filter = .images
+                config.selectionLimit = 1
+                let photoPicker = PHPickerViewController(configuration: config)
+                photoPicker.delegate = helper
+                owner.present(photoPicker, animated: true)
+              } else {
+                self.receiptPicker = nil
+                reply(FlutterError(code: "picker_unavailable", message: nil, details: nil))
+              }
             }
             return
           case "pickGroceryScreen":
@@ -203,6 +240,17 @@ import WebKit
               }
             }
             return
+          case "openWebHandoff":
+            // A web task the Mac could not finish, opened on the phone. Checked here again, not only in Dart.
+            guard let raw = call.arguments as? String, let url = Self.webHandoffURL(raw) else { throw StoreError.invalid }
+            DispatchQueue.main.async {
+              UIApplication.shared.open(url, options: [:]) { opened in
+                if opened { reply(nil) } else {
+                  reply(FlutterError(code: "handoff_open", message: "이 휴대폰에서 페이지를 열 수 없어요.", details: nil))
+                }
+              }
+            }
+            return
           case "openAdvisor":
             guard let raw = call.arguments as? String,
               raw.range(of: "^https://discord[.]com/channels/@me/[0-9]+$", options: .regularExpression) != nil,
@@ -239,6 +287,27 @@ import WebKit
                   cfg["ca_b64"]!.isEmpty ? 0 : 1)
             value = cfg
 #endif
+          case "usbBootstrap":
+            let args = ProcessInfo.processInfo.arguments
+            let argPair = args.first(where: { $0.hasPrefix("--pobi-usb-pair=") })
+              .map { String($0.dropFirst("--pobi-usb-pair=".count)).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            var filePair = ""
+            if argPair.isEmpty,
+               let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+              let bootUrl = docs.appendingPathComponent("pobi_usb_bootstrap.json")
+              if let rawData = try? Data(contentsOf: bootUrl),
+                 let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+                 let s = obj["pair"] as? String {
+                filePair = s.trimmingCharacters(in: .whitespacesAndNewlines)
+              }
+            }
+            value = ["pair": argPair.isEmpty ? filePair : argPair]
+          case "clearUsbBootstrap":
+            if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+              let bootUrl = docs.appendingPathComponent("pobi_usb_bootstrap.json")
+              try? FileManager.default.removeItem(at: bootUrl)
+            }
+            value = true
           case "openRemoteScreen":
             guard let host = call.arguments as? String,
               let url = Self.remoteScreenURL(host: host) else { throw StoreError.invalid }
@@ -272,6 +341,84 @@ import WebKit
               let target = (appUrl != nil && UIApplication.shared.canOpenURL(appUrl!)) ? appUrl! : webUrl
               UIApplication.shared.open(target, options: [:]) { opened in
                 reply(opened)
+              }
+            }
+            return
+          case "openKakaoMap":
+            guard let args = call.arguments as? [String: Any],
+              let rawQuery = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawQuery.isEmpty, rawQuery.count <= 80 else {
+              throw StoreError.invalid
+            }
+            var webComp = URLComponents(string: "https://m.map.kakao.com/actions/searchView")!
+            webComp.queryItems = [URLQueryItem(name: "q", value: rawQuery)]
+            var appComp = URLComponents()
+            appComp.scheme = "kakaomap"
+            appComp.host = "search"
+            appComp.queryItems = [URLQueryItem(name: "q", value: rawQuery)]
+            guard let webUrl = webComp.url else { throw StoreError.invalid }
+            let appUrl = appComp.url
+            DispatchQueue.main.async {
+              let target = (appUrl != nil && UIApplication.shared.canOpenURL(appUrl!)) ? appUrl! : webUrl
+              UIApplication.shared.open(target, options: [:]) { opened in
+                reply(opened)
+              }
+            }
+            return
+          case "openPayCompanion":
+            guard let args = call.arguments as? [String: Any],
+              let method = (args["method"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+              throw StoreError.invalid
+            }
+            let pair: (app: URL?, web: URL)
+            switch method {
+            case "naver_pay":
+              pair = (URL(string: "naversearchapp://"), URL(string: "https://new-m.pay.naver.com/")!)
+            case "kakao_pay":
+              pair = (URL(string: "kakaotalk://"), URL(string: "https://www.kakaopay.com/")!)
+            case "toss_pay":
+              pair = (URL(string: "supertoss://"), URL(string: "https://toss.im/")!)
+            default:
+              throw StoreError.invalid
+            }
+            DispatchQueue.main.async {
+              let target = (pair.app != nil && UIApplication.shared.canOpenURL(pair.app!)) ? pair.app! : pair.web
+              UIApplication.shared.open(target, options: [:]) { opened in
+                reply(opened)
+              }
+            }
+            return
+          case "shareText":
+            guard let args = call.arguments as? [String: Any],
+              let rawText = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawText.isEmpty, rawText.count <= 4000 else {
+              throw StoreError.invalid
+            }
+            let rawSubject = (args["subject"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+              guard let root = self.window?.rootViewController ??
+                UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow })?.rootViewController }).first else {
+                reply(false)
+                return
+              }
+              var owner = root
+              while let presented = owner.presentedViewController {
+                owner = presented
+              }
+              let item: Any
+              if let rawSubject, !rawSubject.isEmpty {
+                item = PobiShareItem(text: rawText, subject: String(rawSubject.prefix(120)))
+              } else {
+                item = rawText
+              }
+              let vc = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+              if let popover = vc.popoverPresentationController {
+                popover.sourceView = owner.view
+                popover.sourceRect = CGRect(x: owner.view.bounds.midX, y: owner.view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+              }
+              owner.present(vc, animated: true) {
+                reply(true)
               }
             }
             return
@@ -316,10 +463,10 @@ import WebKit
       case "startListening":
         self.startSpeechRecognition(reply: reply)
       case "stopListening":
-        self.stopSpeechRecognition()
+        self.stopSpeechRecognition(cancel: false)
         reply(nil)
       case "cancel":
-        self.stopSpeechRecognition()
+        self.stopSpeechRecognition(cancel: true)
         reply(nil)
       default:
         reply(FlutterMethodNotImplemented)
@@ -328,7 +475,7 @@ import WebKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  private func stopSpeechRecognition() {
+  private func stopSpeechRecognition(cancel: Bool = true) {
     if let engine = audioEngine {
       if hasAudioTap {
         engine.inputNode.removeTap(onBus: 0)
@@ -339,11 +486,16 @@ import WebKit
       }
     }
     recognitionRequest?.endAudio()
-    recognitionTask?.cancel()
     recognitionRequest = nil
-    recognitionTask = nil
     audioEngine = nil
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    if cancel {
+      speechGeneration += 1
+      recognitionTask?.cancel()
+      recognitionTask = nil
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    } else {
+      recognitionTask?.finish()
+    }
   }
 
   private func startSpeechRecognition(reply: @escaping FlutterResult) {
@@ -369,7 +521,8 @@ import WebKit
   }
 
   private func beginAudioCapture(reply: @escaping FlutterResult) {
-    stopSpeechRecognition()
+    stopSpeechRecognition(cancel: true)
+    let gen = self.speechGeneration
     guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ko-KR")), recognizer.isAvailable else {
       reply(FlutterError(code: "speech_unavailable", message: "이 기기에서 한국어 음성 인식을 사용할 수 없어요.", details: nil))
       return
@@ -414,18 +567,18 @@ import WebKit
 
     self.recognitionTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
       DispatchQueue.main.async {
-        guard let self else { return }
+        guard let self, gen == self.speechGeneration else { return }
         if let result {
           self.speechChannel?.invokeMethod("onSpeechResult", arguments: [
             "text": result.bestTranscription.formattedString,
             "isFinal": result.isFinal,
           ])
           if result.isFinal {
-            self.stopSpeechRecognition()
+            self.stopSpeechRecognition(cancel: true)
           }
         } else if error != nil {
           self.speechChannel?.invokeMethod("onSpeechError", arguments: "음성을 인식하지 못했어요.")
-          self.stopSpeechRecognition()
+          self.stopSpeechRecognition(cancel: true)
         }
       }
     }
@@ -452,6 +605,34 @@ import WebKit
   static func isRepurchaseProduct(_ raw: String) -> Bool {
     raw.range(of: #"\Ahttps://(?:www\.coupang\.com/vp/products/[1-9][0-9]{0,19}\?itemId=[1-9][0-9]{0,19}&vendorItemId=[1-9][0-9]{0,19}|smartstore\.naver\.com/[a-z0-9][a-z0-9_-]{0,49}/products/[1-9][0-9]{0,19})\z"#,
               options: .regularExpression) != nil
+  }
+
+  // POBI_HANDOFF_HOSTS_BEGIN — must equal pobiHandoffHosts in lib/web_handoff.dart (test/web_handoff_test.dart).
+  static let webHandoffHosts: Set<String> = [
+    "msearch.shopping.naver.com", "m.place.naver.com", "m.search.naver.com", "booking.naver.com",
+    "www.korail.com", "etk.srail.kr", "www.kobus.co.kr", "txbus.t-money.co.kr",
+    "app.catchtable.co.kr", "www.tabling.co.kr", "www.oliveyoung.co.kr", "www.daisomall.co.kr",
+    "www.musinsa.com", "ohou.se", "www.coupang.com", "www.kurly.com",
+    "www.11st.co.kr", "m.gmarket.co.kr", "yeyak.seoul.go.kr", "www.gov.kr",
+  ]
+  // POBI_HANDOFF_HOSTS_END
+
+  static let webHandoffBlockedSuffixes = [
+    ".local", ".localhost", ".internal", ".lan", ".home", ".ts.net", ".test", ".invalid",
+    "kbstar.com", "shinhan.com", "wooribank.com", "hanabank.com", "ibk.co.kr", "nonghyup.com",
+    "kakaobank.com", "tossbank.com", "citibank.co.kr", "standardchartered.co.kr", "busanbank.co.kr",
+    "kfcc.co.kr", "epostbank.go.kr", "kdb.co.kr", "suhyup-bank.com", "knbank.co.kr", "dgb.co.kr",
+  ]
+
+  /// https only, no user/password, default port, no IP or local name, no bank, built-in hosts only.
+  static func webHandoffURL(_ raw: String) -> URL? {
+    guard raw.count <= 2048, let parts = URLComponents(string: raw), parts.scheme == "https",
+      parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+      let host = parts.host?.lowercased(), !host.isEmpty, !host.contains(":"),
+      host.range(of: #"\A[0-9.]+\z"#, options: .regularExpression) == nil, host != "localhost",
+      !webHandoffBlockedSuffixes.contains(where: { host.hasSuffix($0) }),
+      webHandoffHosts.contains(host) else { return nil }
+    return parts.url
   }
 
   static func isProductSource(_ raw: String) -> Bool {
@@ -791,4 +972,78 @@ struct OwnerCollections {
     try Data(text.utf8).write(to: dir.appendingPathComponent(collection.rawValue),
                               options: [.atomic, .completeFileProtection])
   }
+}
+
+@available(iOS 14, *)
+private final class ReceiptDocumentPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+  private let finish: (Any?) -> Void
+  private let maxBytes = 4 * 1024 * 1024
+  init(finish: @escaping (Any?) -> Void) {
+    self.finish = finish
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true)
+    guard let provider = results.first?.itemProvider else { finish(nil); return }
+    provider.loadFileRepresentation(forTypeIdentifier: "public.image") { url, _ in
+      guard let url, let raw = try? Data(contentsOf: url) else {
+        DispatchQueue.main.async { self.finish(nil) }
+        return
+      }
+      var payload = raw
+      if payload.count > self.maxBytes, let img = UIImage(data: raw), let jpg = img.jpegData(compressionQuality: 0.72) {
+        payload = jpg
+      }
+      guard payload.count <= self.maxBytes else {
+        DispatchQueue.main.async {
+          self.finish(FlutterError(code: "file_too_large", message: "4MB 이하 이미지만 선택할 수 있어요.", details: nil))
+        }
+        return
+      }
+      DispatchQueue.main.async {
+        self.finish([
+          "kind": "image",
+          "name": url.lastPathComponent,
+          "b64": payload.base64EncodedString(),
+        ])
+      }
+    }
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let url = urls.first else { finish(nil); return }
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard let raw = try? Data(contentsOf: url) else {
+      finish(nil)
+      return
+    }
+    guard raw.count <= maxBytes else {
+      finish(FlutterError(code: "file_too_large", message: "4MB 이하 파일만 선택할 수 있어요.", details: nil))
+      return
+    }
+    let ext = url.pathExtension.lowercased()
+    let kind = ext == "pdf" ? "pdf" : (ext == "txt" ? "text" : "image")
+    finish([
+      "kind": kind,
+      "name": url.lastPathComponent,
+      "b64": raw.base64EncodedString(),
+    ])
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    finish(nil)
+  }
+}
+
+private final class PobiShareItem: NSObject, UIActivityItemSource {
+  let text: String
+  let subject: String
+  init(text: String, subject: String) {
+    self.text = text
+    self.subject = subject
+  }
+  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any { text }
+  func activityViewController(_ activityViewController: UIActivityViewController, itemForActivityType activityType: UIActivity.ActivityType?) -> Any? { text }
+  func activityViewController(_ activityViewController: UIActivityViewController, subjectForActivityType activityType: UIActivity.ActivityType?) -> String { subject }
 }

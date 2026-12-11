@@ -34,6 +34,7 @@ class _Stage5Api extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     webCalls.add((method, path, body));
     if (path == '/v1/web-session/sites') {
@@ -275,6 +276,10 @@ void main() {
 
       await t.scrollUntilVisible(find.byKey(const ValueKey('web-session-back-tab-btn')), -200);
       expect(find.byKey(const ValueKey('web-session-back-tab-btn')), findsOneWidget);
+      // A stopped run adds the phone handoff button above, so bring the button out from under the app bar.
+      await t.ensureVisible(find.byKey(const ValueKey('web-session-back-tab-btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('web-session-phone-handoff')), findsOneWidget);
       await t.tap(find.byKey(const ValueKey('web-session-back-tab-btn')));
       await t.pumpAndSettle();
       expect(api.webCalls.any((c) => c.$2 == '/v1/web-session/back_tab'), isTrue);

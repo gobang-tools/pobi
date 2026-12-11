@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -22,18 +23,30 @@ _ALLOWED_WATCH_STATES = frozenset({'watching', 'paused', 'attention_needed', 're
 _ALLOWED_SCHEDULES = frozenset({'interval', 'daily', 'weekly', 'monthly'})
 
 
+def _safe_int(val, default: int) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str) and val.strip().lstrip('+-').isdecimal():
+        try:
+            return int(val.strip())
+        except ValueError:
+            return default
+    return default
+
+
 def compute_next_check_at(watch: dict, *, now: datetime) -> datetime:
     """Compute the next KST check timestamp for interval or daily/weekly/monthly recurring routines."""
     ref = now.astimezone(KST)
-    kind = watch.get('schedule_kind') or 'interval'
-    if kind not in _ALLOWED_SCHEDULES or kind == 'interval':
-        interval = int(watch.get('interval_min') or 15)
+    raw_kind = watch.get('schedule_kind')
+    kind = raw_kind if isinstance(raw_kind, str) and raw_kind in _ALLOWED_SCHEDULES else 'interval'
+    if kind == 'interval':
+        interval = _safe_int(watch.get('interval_min'), 15)
         return ref + timedelta(minutes=max(5, min(interval, 120)))
 
-    hh = int(watch.get('run_hour_kst', 8))
-    mm = int(watch.get('run_minute_kst', 0))
-    hh = max(0, min(hh, 23))
-    mm = max(0, min(mm, 59))
+    hh = max(0, min(_safe_int(watch.get('run_hour_kst'), 8), 23))
+    mm = max(0, min(_safe_int(watch.get('run_minute_kst'), 0), 59))
 
     if kind == 'daily':
         candidate = ref.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -42,7 +55,9 @@ def compute_next_check_at(watch: dict, *, now: datetime) -> datetime:
         return candidate
 
     if kind == 'weekly':
-        wd = WEEKDAYS.get(str(watch.get('weekday') or '금요일').strip(), 4)
+        raw_wd = watch.get('weekday')
+        wd_key = raw_wd.strip() if isinstance(raw_wd, str) else '금요일'
+        wd = WEEKDAYS.get(wd_key, 4)
         days_ahead = (wd - ref.weekday()) % 7
         candidate = (ref + timedelta(days=days_ahead)).replace(hour=hh, minute=mm, second=0, microsecond=0)
         if candidate <= ref:
@@ -50,7 +65,7 @@ def compute_next_check_at(watch: dict, *, now: datetime) -> datetime:
         return candidate
 
     # monthly (clamped to day 1..28 so all months exist)
-    dom = max(1, min(int(watch.get('day_of_month') or 1), 28))
+    dom = max(1, min(_safe_int(watch.get('day_of_month'), 1), 28))
     candidate = ref.replace(day=dom, hour=hh, minute=mm, second=0, microsecond=0)
     if candidate <= ref:
         year = ref.year + (1 if ref.month == 12 else 0)
@@ -62,13 +77,15 @@ def compute_next_check_at(watch: dict, *, now: datetime) -> datetime:
 class WatchManager:
     """Stores, checks, and optionally mirrors availability watch jobs & recurring routines."""
 
-    def __init__(self, root: Path, *, memory: AgentMemory | None = None, web_session=None, custom_sites=None):
+    def __init__(self, root: Path, *, memory: AgentMemory | None = None, web_session=None, custom_sites=None, notifier=None):
         self.root = Path(root)
         self.path = self.root / 'watches.json'
         self.memory = memory or AgentMemory(self.root)
         self.web_session = web_session
         self.custom_sites = custom_sites
+        self.notifier = notifier
         self._lock = threading.Lock()
+        self._in_flight: set[str] = set()
 
     def _load_locked(self) -> list[dict]:
         if not self.path.is_file():
@@ -192,7 +209,8 @@ class WatchManager:
             updated['state'] = 'attention_needed' if exc.status in (403, 409) else 'watching'
             updated['last_summary'] = str(exc)[:140]
             return updated
-        except Exception:
+        except Exception as exc:
+            logging.warning('Watch probe failed (%s)', type(exc).__name__)
             updated['last_summary'] = '화면 확인 중 일시 오류가 발생했어요.'
             return updated
 
@@ -218,21 +236,63 @@ class WatchManager:
     def check_now(self, watch_id: str, *, now: datetime | None = None) -> dict:
         ref_now = now.astimezone(KST) if now is not None else datetime.now(KST)
         with self._lock:
+            if watch_id in self._in_flight:
+                raise LedgerError(409, '이미 확인 중인 감시 항목이에요.')
             rows = self._load_locked()
             target = next((r for r in rows if r.get('id') == watch_id), None)
             if target is None:
                 raise LedgerError(404, '감시 항목을 찾을 수 없어요.')
+            self._in_flight.add(watch_id)
             snapshot = dict(target)
 
-        probed = self._run_probe(snapshot, now=ref_now)
-        with self._lock:
-            rows = self._load_locked()
-            for idx, r in enumerate(rows):
-                if r.get('id') == watch_id:
-                    rows[idx] = probed
-                    self._save_locked(rows)
-                    return probed
-        raise LedgerError(404, '감시 항목을 찾을 수 없어요.')
+        try:
+            probed = self._run_probe(snapshot, now=ref_now)
+            with self._lock:
+                rows = self._load_locked()
+                idx = next((i for i, r in enumerate(rows) if r.get('id') == watch_id), None)
+                if idx is None:
+                    raise LedgerError(404, '감시 항목을 찾을 수 없어요.')
+                current = rows[idx]
+                if current.get('state') == 'paused':
+                    return dict(current)
+                state_changed = probed.get('state') in ('ready_for_approval', 'attention_needed')
+                should_notify = (
+                    state_changed
+                    and self.notifier is not None
+                    and current.get('last_notified_state') != probed.get('state')
+                )
+                if not state_changed:
+                    probed['last_notified_state'] = None
+                else:
+                    probed['last_notified_state'] = current.get('last_notified_state')
+
+            if should_notify:
+                try:
+                    preferred = self.memory.get_prefs().get('notify_channel', 'kakao')
+                    title = f"🔔 포비 감시 알림 · {probed.get('title', '감시')}"
+                    nres = self.notifier.notify_event(
+                        title,
+                        str(probed.get('last_summary') or ''),
+                        preferred_channel='kakao' if preferred == 'kakao' else 'local',
+                    )
+                    if isinstance(nres, dict) and (nres.get('kakao_sent') or nres.get('local_sent')):
+                        probed['last_notified_state'] = probed['state']
+                except Exception as exc:
+                    logging.warning('Watch notify failed (%s)', type(exc).__name__)
+
+            with self._lock:
+                rows = self._load_locked()
+                for i, r in enumerate(rows):
+                    if r.get('id') == watch_id:
+                        if r.get('state') == 'paused':
+                            return dict(r)
+                        rows[i] = probed
+                        self._save_locked(rows)
+                        return probed
+            raise LedgerError(404, '감시 항목을 찾을 수 없어요.')
+        finally:
+            with self._lock:
+                self._in_flight.discard(watch_id)
 
     def toggle(self, watch_id: str, *, paused: bool | None = None) -> dict:
         now = datetime.now(KST)
@@ -281,7 +341,8 @@ class WatchManager:
             try:
                 self.check_now(wid, now=ref_now)
                 checked += 1
-            except LedgerError:
+            except Exception as exc:
+                logging.warning('Watch dispatch failed (%s)', type(exc).__name__)
                 continue
         return checked
 

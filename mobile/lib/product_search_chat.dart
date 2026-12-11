@@ -16,14 +16,22 @@ const productSearchTitle = '맥 웹·휴대폰 앱 상품 검색';
 /// still opens the local review, where the owner can type the product name.
 String? productSearchSuggestion(String text) {
   final compact = text.replaceAll(RegExp(r'\s+'), '');
+  final compactNoEats = compact.replaceAll('쿠팡이츠', '');
+  if (RegExp(
+    r'쿠팡이츠|배민|배달의민족|요기요|땡겨요|야놀자|여기어때|아고다|트립닷컴|에어비앤비|스카이스캐너|아이허브|29cm|ssg|쓱닷컴|전자랜드|하이마트|당근|번개장터',
+    caseSensitive: false,
+  ).hasMatch(compact)) {
+    return null;
+  }
   final mentionsWeb = RegExp('웹|인터넷|텐바이텐').hasMatch(compact);
-  final mentionsApp = RegExp('휴대폰|핸드폰|안드로이드|폰|앱|쿠팡|토스쇼핑').hasMatch(compact);
+  final mentionsApp = RegExp('휴대폰|핸드폰|안드로이드|폰|앱|토스쇼핑').hasMatch(compactNoEats) ||
+      compactNoEats.contains('쿠팡');
   final action = RegExp(r'(?:을|를)?\s*(?:좀\s*)?(?:찾아|검색해|조회해|비교해)');
   if (!(mentionsWeb && mentionsApp && RegExp('찾|검색|조회|비교').hasMatch(compact))) {
     if (RegExp(r'^상품검색(?:해줘|해주세요|하기)?[.!?]?$').hasMatch(compact)) return '';
     if (RegExp(
-      '웹|휴대폰|아이폰|맥에서|토스쇼핑|쿠팡|네이버|인기|순위|오늘상품|공모전|대회|열차|기차|지도|일정|기록|주문|구매|결제|예약|보험|계좌',
-    ).hasMatch(compact)) {
+      '웹|휴대폰|아이폰|맥에서|토스쇼핑|네이버|인기|순위|오늘상품|공모전|대회|열차|기차|지도|일정|기록|주문|구매|결제|예약|보험|계좌',
+    ).hasMatch(compactNoEats) || compactNoEats.contains('쿠팡')) {
       return null;
     }
     final explicit = RegExp(

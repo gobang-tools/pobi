@@ -104,4 +104,10 @@ class VoiceComposer extends ChangeNotifier {
       // Ignore in headless widget tests.
     }
   }
+
+  @override
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+    super.dispose();
+  }
 }

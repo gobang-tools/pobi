@@ -1,33 +1,78 @@
 # 포비 (Pobi · Pocket Assistant)
 
-**휴대폰에서 내 데스크톱의 전용 Chrome·AI 에이전트·예약 도구를 안전하게 조작하는 오픈소스 개인 비서**
+**휴대폰에서 내 데스크톱의 전용 Chrome·무료/로컬 AI·MCP 도구를 안전하게 조작하고, 대표처럼 여러 일을 병렬·야간으로 위임하는 개인 비서**
 
-포비(Pobi)는 모바일(iOS/Android) 채팅과 내 개인 컴퓨터(macOS/Linux/Windows)의 로컬 서버를 Tailscale TLS 등으로 연결해, 일상용 Chrome 프로필을 건드리지 않고 **격리된 전용 브라우저 프로필**과 **명시적 승인 게이트(Zero-Bypass)** 위에서 식당·버스·열차·장보기·공모전 작업을 도와주는 셀프호스팅 어시스턴트입니다.
+> **처음 시작하시나요?** → [**초보자 눈높이 사양 기준 · 무료 AI · MCP · 위임 가이드 (`GUIDE_KR.md`)**](GUIDE_KR.md) · [**모바일 앱 상세 안내 (`mobile/README.md`)**](mobile/README.md)
+> *(윈도우 `Gemma 4 E4B`, 아이폰 프로맥스 단독/서버 기준, 안드로이드 공기계 24시간 서버, 맥미니 8GB 세팅까지 육하원칙 + 원인/결과로 정리되어 있습니다.)*
+
+포비(Pobi)는 모바일(iOS/Android) 채팅과 내 개인 컴퓨터(macOS/Linux/Windows/안드로이드 공기계)의 로컬 서버를 연결해, 일상용 Chrome 프로필을 건드리지 않고 **격리된 전용 백그라운드 브라우저**와 **명시적 승인 게이트(Zero-Bypass)** 위에서 무료 AI 이어달리기(`Groq→Gemini→OpenRouter→Gemma 4 E4B`), CEO 병렬·야간 위임, MCP 도구, 캘린더·영수증 정산, 열차·버스·식당·쇼핑 작업을 돕는 오픈소스 개인 비서입니다.
 
 ---
 
-## 주요 기능
+## 왜 포비인가? (5대 핵심 설계 원칙)
 
-- **AI-First 대화 & 도구 오케스트레이션 (`server/agent_chat.py`)**
-  - 연결된 **Gemini**, **ChatGPT**, 또는 선택형 **OpenClaw** 백엔드가 내 데스크의 준비 상태(`/v1/readiness`)와 단골 설정(`USER_PREFS`)을 읽고 적절한 실행 카드(`bus_booking`, `web_session`, `dining_heyyumi`, `rail_korail`, `watch_create` 등)를 제안합니다.
-  - 금융·카드번호·전화번호·이메일·비밀번호·토큰 등 민감 정보는 기기(`mobile/`)와 서버(`server/free_chat.py`) 양쪽에서 Fail-Closed 차단됩니다.
-- **격리된 전용 Chrome 웹 에이전트 (`server/web_session.py`, `server/custom_sites.py`)**
-  - 일상 Chrome 프로필(`Default`)에 절대 접근하지 않고 `0700` 권한의 별도 프로필(`WebSessionBrowser/profile`, 루프백 CDP `9336`)만 사용합니다.
-  - macOS / Linux / Windows Chrome·Chromium 자동 탐색(`POBI_CHROME_PATH` 환경변수 지원).
-  - **22종 기본 프리셋 + 한국형 네이버 슈퍼허브 + 사용자 HTTPS 도메인 등록**: `catchtable`, `naver_booking`(식당·미용실·병원·네일·숙소 카테고리별 탐색 및 `booking.naver.com` 확정 직전 정지), `naver_shopping`(광고 제외 가격비교·`target="_blank"` 2탭 왕복 `back_tab`·쿠팡 차순위 대안), `naver_search`, `korail`, `srt`, `kobus`, `tmoney_bus`, `coupang`, `11st`, `gmarket`, `kurly`, `daisomall`, `oliveyoung`, `musinsa`, `ohouse`, `cgv`, `yes24_ticket`, `interpark_ticket`, `gov24`, `yeyak_seoul`, `tabling` 기본 프리셋과 커머스 장바구니 유지 플레이북(`cart`-preservation)을 지원합니다. 소유자가 추가한 `https://` 커스텀 도메인(`0600`, 최대 24개)은 사설/루프백 IP를 차단하는 DNS 글로벌 IP SSRF 가드와 신뢰 도메인 1회 cross-site hop(`max_hops=1`) 제어 위에서 동작합니다.
-  - **네이티브 네이버 지도 연동 (`openNaverMap`) & 실시간 1초 진행률 / 일정 충돌 브리핑**: 역·터미널·네이버 예약 매장에서 `nmap://` 앱 또는 웹 지도를 바로 열고, 락 프리 `/v1/web-session/progress` 폴링으로 `auto_loop` 진행 단계를 1초마다 표시합니다. 또한 `reservation_ledger.json`·식당·단골 버스를 대조해 `±2시간` 일정 충돌 경고를 브리핑에 띄웁니다.
-  - **대화형 Zero-Network 미니앱 비서 & `.pobiapp` 공유 (`server/mini_apps.py`, `mobile/lib/mini_apps_page.dart`)**: 허용된 선언형 블록 6종(`checklist`, `decision_picker`, `split_calc`, `tracker_log`, `comparison_table`, 로컬 읽기 전용 `live_source_bind`)만 실행되는 미니앱 보관함(최대 32개·홈 핀 2개·오프라인 스타터 3종)과 개인 체크 기록을 완전히 비우는 `.pobiapp` 템플릿 공유·가져오기를 제공합니다.
-  - **세션 관리 & Zero-Bypass 보안 게이트**: 사이트별 로그인 배지, `1-tap clear_cookies`, 쿠키 TTL(`7`/`14`/`30`일)을 지원합니다. 로그인·2FA·CAPTCHA/Cloudflare(`Attention Required!`)·결제 화면 감지 시 즉시 멈추고 스크린샷을 가리거나 사용자 직접 확인(Takeover)을 안내합니다. 최종 확정(`commit`) 버튼은 모바일 확인 대화상자 승인(`approved: true`) 없이는 실행되지 않으며, 결제 버튼은 `403`으로 원천 차단됩니다.
-  - **외출 중 사람 직접 확인 인계 (`_HumanHandoffCard`)**: 데스크 창 앞으로 가져오기(`POST /v1/web-session/focus`), 포트(`:18875`)를 제외한 순수 Tailscale 호스트 복사, `vnc://` 화면 공유 조건부 실행, 0스크린샷 경량 게이트 폴링(`0.3s` `GET /v1/web-session/gate_status`, 3초 간격·최대 90초, 해제 시 1회 자동 `observe`·자동 클릭 0회)을 제공합니다.
-  - **Pi 스타일 다단계 자동 진행(`auto_loop`) & 실시간 조향(`steer`)**: 탐색 동작만 최대 4~6단계까지 진행하다가 게이트·확정 버튼 앞에서 멈추며, 실행 중에도 지시를 추가 반영할 수 있습니다.
-- **온디바이스 음성 입력 · 루틴 · 읽기 전용 브리핑 (`server/watch_jobs.py`, `server/briefing.py`, `mobile/lib/voice_composer.dart`)**
-  - 기기 내 음성 인식(`VoiceComposer`)으로 말한 내용을 전송 전 `TextField`에서 먼저 검수·수정합니다(자동 전송 0회).
-  - `interval` 외에 `daily` / `weekly` / `monthly` 반복 감시 루틴, `GET /v1/briefing/today` 읽기 전용 아침 브리핑, 첫 사용자용 `둘러보기` 카드, 비서 말투(`존댓말`/`친근`)·별명 설정을 제공합니다.
-- **Hermes 이중 메모리 & 백그라운드 감시 (`server/agent_memory.py`, `server/watch_jobs.py`)**
-  - 단골 버스 노선(`예: 강릉 → 서울 · 금요일 18:00`, 사용자 편집 가능)과 최근 작업 요약(30일 감쇠)을 `0600` 로컬 JSON으로 관리합니다.
-  - 백그라운드 감시(`watch_loop`)가 일정/빈자리를 주기적으로 확인하고 확정 직전(`ready_for_approval`)까지만 준비합니다.
-- **선택형 OpenClaw · Discord DM 연동 (`discord/`, `server/openclaw_plan.py`)**
-  - OpenClaw가 없는 환경에서는 Gemini/ChatGPT 단독 모드로 동작하며, OpenClaw가 실행 중이면 `/pobi 단골버스`, `/pobi 버스감시`, `/pobi 감시목록` 등으로 함께 제어할 수 있습니다.
+| 원칙 | 실제 동작 방식 |
+| :--- | :--- |
+| **`Zero-Vault (403)`** | 카드번호·계좌·비밀번호·연락처 금고 저장 `0건`. 모바일(`mobile/`)과 서버(`server/free_chat.py`, `server/delegation_engine.py`) 양쪽에서 민감정보를 Fail-Closed(`403`) 차단합니다. |
+| **`Zero-Bypass` 승인 게이트** | 결제 버튼은 `403`으로 원천 차단하고 네이버페이·카카오페이·토스페이 1탭 앱 핸드오프만 제공합니다. 예매 확정·쓰기 MCP·야간 배치 최종 실행은 반드시 휴대폰 승인(`needs_approval`) 앞에서 멈춥니다. |
+| **무과금 이어달리기 & `zero_cost_lock`** | `Groq(초고속 LLM + Whisper)` → `Gemini 무료` → `OpenRouter 무료` → 로컬 `Ollama(Gemma 4 E4B)` / `LM Studio` / `MLX`로 `429` 한도 초과 시 자동 폴백하며, 잠금을 켜면 유료 API·구독 소모를 `403` 차단합니다. |
+| **가정용 IP 백그라운드 격리 Chrome** | 일상 Chrome 프로필(`Default`)에 접근하지 않는 `0700` 전용 프로필(`WebSessionBrowser/profile`, CDP `9336`)을 사용합니다. macOS에서는 `open -g -n -a` 백그라운드 기동으로 작업 창 포커스를 뺏지 않으며(`focus` 요청 시에만 전면 전환), 행(Row) 스냅샷 HMAC(`409`)으로 실시간 DOM 변화에 따른 오클릭을 막고 유휴 `300초` 후 자동 종료해 8GB RAM을 지킵니다. |
+| **공식 채널 무정지 알림** | 비공식 스크래핑 대신 공식 카카오톡 '나에게 보내기' OAuth 마법사와 단일 숫자 `owner_user_id` 전용 아웃바운드 Telegram 1:1 봇을 사용합니다. |
+
+---
+
+## 주요 기능 (6대 축)
+
+### 1. CEO 병렬 위임 · 자기 전 야간 자동 실행 · 한국어 눈치 하네스
+* *파일: `server/delegation_engine.py`, `server/harness_constitution.py`, `server/briefing.py`, `mobile/lib/ai_mcp_hub_page.dart`, `mobile/lib/pobi_chat.dart`*
+* **복합 지시 병렬 처리**: `"내일 부산행 KTX 알아보고, 근처 숙소 비교하고, 캘린더 일정 충돌도 체크해줘"` 같은 복합 요청을 최대 8개 하위 작업으로 쪼개 4워커 스레드풀로 동시 조사·정리합니다. 실패 시 2회 끈기 있게 재시도하고 로컬 폴백을 수행합니다.
+* **자기 전 야간 예약 (`overnight`)**: 밤에 맡겨둔 조사·정리·빈자리 탐색을 설정 시각(`HH:MM`)에 `watch_loop`가 자동 실행하고, 예매·결제 등 확정 직전 단계에서 `needs_approval`로 멈춰 아침 브리핑(`GET /v1/briefing/today`)에 보고합니다.
+* **Agent Time 계기판 & 3종 호흡·4대 헌법**: 절약 시간(분)과 병렬 배수를 집계하며, **대표 위임(`ceo_delegate`) · 다정 파트너(`warm_partner`) · 초압축 실무(`concise_exec`)** 3종 호흡과 **4대 행동 헌법(끈기·대안 / 아부 금지 / AI 정체 투명성 / Zero-Vault·Zero-Bypass)**으로 동작합니다.
+* **한국어 생략 맥락 추론 & 첫 만남 온보딩**: `"그거 해줘"`, `"자기 전에 세팅해놔"`처럼 생략된 말의 최근 맥락 힌트를 보강하고, 처음 실행 시 비서 정체성과 안전 경계를 투명하게 안내합니다.
+
+### 2. 유니버설 `ModelHub` · 작업 난이도별 스마트 라우팅 · `0토큰` 가이드
+* *파일: `server/model_hub.py`, `server/setup_advisor.py`, `server/agent_chat.py`*
+* **무료·로컬·커스텀 16종 통합**: `Groq 무료`, `Gemini 무료`, `OpenRouter 무료`, 로컬 `Ollama (gemma4:e4b)` / `LM Studio` / `MLX` 및 커스텀 OpenAI·Anthropic·Gemini 호환 API(최대 16개)를 앱에서 등록하고 `429` 발생 시 즉시 다음 프로바이더로 이어달립니다.
+* **작업 난이도(`fast` / `deep`) 라우팅**: 단순 단답·분류는 빠른 무료/로컬 모델로, 복합 추론·분석은 고성능 모델로 자동 분배하되 `zero_cost_lock` 설정을 엄격히 지킵니다.
+* **`0토큰` 내장 사양·MCP 안내**: 기기 사양 질문이나 MCP 연결 가이드는 외부 토큰 소모 없이 육하원칙 + 원인과 결과 카드로 즉시 응답합니다.
+
+### 3. 한국 실생활 24종 백그라운드 격리 Chrome & 실시간 DOM 드리프트 방어
+* *파일: `server/web_session.py`, `server/custom_sites.py`, `mobile/lib/web_session_page.dart`*
+* **24종 기본 프리셋 + 사용자 HTTPS 도메인(최대 24개)**: `catchtable`, `naver_booking`(식당·미용실·병원·네일·숙소 탐색 및 확정 직전 정지), `naver_shopping`(광고 제외 가격 비교·`target="_blank"` 2탭 왕복 `back_tab`·쿠팡 차순위 대안), `naver_search`, `kakao_map`, `kakao_booking`, `korail`, `srt`, `kobus`, `tmoney_bus`, `coupang`, `11st`, `gmarket`, `kurly`, `daisomall`, `oliveyoung`, `musinsa`, `ohouse`, `cgv`, `yes24_ticket`, `interpark_ticket`, `gov24`, `yeyak_seoul`, `tabling`을 지원합니다. 사용자 도메인은 사설/루프백 IP를 차단하는 DNS 글로벌 IP SSRF 가드와 `max_hops=1` 제어 위에서 동작합니다.
+* **실시간 드리프트 방어 & 백그라운드 비침범**: 매 관찰 시 HMAC `snapshot_id`와 행(Row) 컨텍스트 해시를 발급해 클릭 시점 DOM이 바뀌면 `409`로 오클릭을 차단합니다. 테스트는 `--headless=new`로, 일반 기동은 macOS `open -g -n -a` 백그라운드로 실행해 내 작업을 방해하지 않습니다.
+* **원격 인계(`_buildHumanHandoffCard`) · `auto_loop` · `steer`**: 로그인·2FA·CAPTCHA·결제 화면에서 즉시 정지하고 창 앞으로 가져오기(`POST /v1/web-session/focus`), Tailscale 호스트 복사, `vnc://` 연결, `GET /v1/web-session/gate_status` 경량 폴링을 제공합니다. 탐색은 최대 4~6단계 `auto_loop`로 진행하며 중간 지시(`steer`)를 반영합니다.
+
+### 4. 내장 AI 기반 MCP 브릿지 & 읽기/쓰기 분리 게이트
+* *파일: `server/mcp_bridge.py`, `mobile/lib/ai_mcp_hub_page.dart`*
+* **원격 HTTPS MCP & `allow_lan` 선택 스위치**: `"노션 연결해줘"`처럼 말로 요청하면 보안 정책 초안을 작성해 주며, 사설망 연동이 필요할 때만 `allow_lan` 스위치를 명시적으로 켜고 사용할 수 있습니다.
+* **로컬 `stdio` On-Demand & 인젝션 격리**: 맥·PC 로컬 MCP는 호출 시에만 실행 후 종료해 상시 RAM 점유 `0MB`를 유지하고, 외부 도구 출력은 `<untrusted_tool_output>`으로 감싸 프롬프트 인젝션을 차단합니다.
+* **인바운드 웹훅 (`/v1/hooks/notify`, `/v1/hooks/ask`)**: `.venv/bin/python server/service.py hooks-token`으로 확인한 전용 토큰으로 외부 자동화 알림과 승인 질의를 수신합니다.
+
+### 5. Google Calendar OAuth(PKCE) · 사진/PDF 영수증 로컬 파서 · N빵 미니앱 · 카톡/텔레그램
+* *파일: `server/calendar_sync.py`, `server/receipt_parser.py`, `server/mini_apps.py`, `server/kakao_notify.py`, `server/telegram_bot.py`, `mobile/lib/mini_apps_page.dart`, `mobile/lib/kakao_pay_hub_page.dart`*
+* **공식 Google Calendar OAuth PKCE & `.ics` 충돌 감지**: `refresh_token` 자동 갱신 및 `401` 재시도로 일정을 양방향 동기화하고, 예약/버스 일정과 `±2시간` 충돌 시 브리핑에 경고를 띄웁니다.
+* **네이티브 사진/PDF 영수증 OCR → Zero-Network 미니앱 (`.pobiapp`)**: 모바일 네이티브 선택기로 사진·PDF 영수증을 읽어(macOS `PDFKit`/`Vision` 지원) N빵 정산 미니앱으로 바로 넘깁니다. 미니앱은 허용된 선언형 블록 6종(`checklist`, `decision_picker`, `split_calc`, `tracker_log`, `comparison_table`, 로컬 읽기 전용 `live_source_bind`)만 실행하며(보관함 최대 32개·홈 핀 2개), `.pobiapp` 공유 시 개인 체크 기록을 완전히 비웁니다.
+* **카톡 '나에게 보내기' OAuth 마법사 · 단톡 공유 · 3대 페이 핸드오프**: `KOE*` 오류 자동 안내를 포함한 카톡 연동, 네이티브 단톡 공유, 네이버페이·카카오페이·토스페이 1탭 전환을 지원합니다.
+
+### 6. 3층 기억 (`SQLite FTS5` + `dream`) · 음성 검수 · 반복 루틴 · 5대 보안 `Eval`
+* *파일: `server/agent_memory.py`, `server/watch_jobs.py`, `server/eval_runner.py`, `mobile/lib/voice_composer.dart`, `discord/`*
+* **3층 로컬 기억**: 단골 노선·선호 호흡(`work_style`)·최근 30일 작업 요약을 `0600` JSON으로 관리하고, 과거 대화를 `SQLite FTS5`로 전문 검색하며 일일 `dream` 정제로 핵심 사실만 압축합니다.
+* **온디바이스 음성 입력 & OpenClaw(선택)**: 말한 내용을 전송 전 `TextField`에서 먼저 확인·수정합니다(자동 전송 0회). OpenClaw와 연결하면 `/pobi 단골버스`, `/pobi 버스감시`, `/pobi 감시목록` Discord DM 명령도 함께 쓸 수 있습니다.
+* **5대 보안·무과금 `Eval`**: 프롬프트 인젝션 방어, 민감정보 Zero-Vault 차단, `zero_cost_lock` 강제, 브라우저 게이트 격리, MCP 쓰기 승인 5대 항목을 무과금 모의 평가로 회귀 검증합니다.
+
+---
+
+## 디렉터리 구조
+
+```text
+pobi/
+├── GUIDE_KR.md          # 초보자 눈높이 기기 사양 · 무료 AI · MCP · 위임 가이드
+├── LICENSE              # MIT License
+├── server/              # Python 로컬 비서 백엔드 (ModelHub, CEO 위임, 격리 Chrome, MCP, Calendar, FTS5)
+├── mobile/              # Flutter iOS · Android · macOS 모바일/데스크톱 앱
+├── discord/             # 선택형 OpenClaw Discord DM 연동 플러그인
+└── finance-documents/   # 기기 내 카드/보험 문서 로컬 파싱 자산
+```
 
 ---
 
@@ -38,13 +83,38 @@
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r server/requirements.txt
-# 필요 시 격리 Chrome 제어를 위해 Playwright 브라우저 드라이버 설치:
+# 격리 Chrome 브라우저 제어를 사용하려면 Playwright 설치:
 # .venv/bin/pip install playwright
 
 .venv/bin/python server/service.py serve --port 18874
 ```
 
-모바일 실기기 원격 연결 시 Tailscale HTTPS 인증서 등을 함께 지정할 수 있습니다:
+macOS에서 24시간 백그라운드 서비스(`launchd`) 등록 및 인바운드 웹훅 토큰 확인:
+
+```bash
+.venv/bin/python server/service.py install-launchd --port 18874 --dry-run
+.venv/bin/python server/service.py hooks-token
+```
+
+### 2. 휴대폰 원격 페어링 (사설망 Tailscale HTTPS)
+
+초보자도 3줄 명령으로 Tailscale HTTPS 인증서와 원탭 연결 묶음을 한 번에 준비할 수 있습니다:
+
+```bash
+# 1) Tailscale 로그인 · MagicDNS · HTTPS 인증서 활성화 점검
+.venv/bin/python server/tailscale_tls.py status
+
+# 2) 인증서 자동 발급 + LaunchAgent HTTPS 활성화 + 일회용 원탭 묶음 발급
+.venv/bin/python server/tailscale_tls.py enable --issue-pair-code
+
+# 3) 언제든 상태 · 인증서 만료 · 헬스 종합 자가진단 (90일 만료 전 renew 실행)
+.venv/bin/python server/tailscale_tls.py doctor
+.venv/bin/python server/tailscale_tls.py renew
+```
+
+모바일 앱의 **[기기 연결] → `클립보드에서 연결 정보 채우기`** 버튼을 누르면 `https://...ts.net:포트|코드|이름` 묶음이 한 번에 채워집니다.
+
+* **수동 실행 예시**:
 
 ```bash
 .venv/bin/python server/service.py pair-code
@@ -54,29 +124,40 @@ python3 -m venv .venv
   --tls-port 18875 \
   --cert /path/to/host.crt \
   --key /path/to/host.key
+
+# 등록 기기 목록 및 해지
+.venv/bin/python server/service.py devices
+.venv/bin/python server/service.py revoke <device_id>
 ```
 
-### 2. 모바일 앱 (`mobile/`)
+* **Tailscale 연결 안 될 때 자주 묻는 3가지**:
+  1. **휴대폰 `Tailscale` 앱 VPN 스위치가 켜져(ON) 있는지** 확인하세요 (`ts.net` 주소 Lookup 실패 방지).
+  2. **`100.x.x.x` IP 숫자 대신 `https://내맥.tail00000.ts.net:18875` 도메인**을 입력하세요 (IP 입력 시 HTTPS 인증서 불일치).
+  3. **맥 잠자기 해제(`sudo pmset -a sleep 0 displaysleep 10`) 및 90일마다 인증서 갱신(`tailscale_tls.py renew`)**을 확인하세요.
+
+### 3. 모바일 앱 실행 (`mobile/`)
 
 ```bash
 cd mobile
 flutter pub get
-flutter test
 flutter run
 ```
 
 ---
 
-## 테스트 실행
+## 검증 및 테스트 실행
 
 ```bash
-# 서버 전체 테스트
+# 1) 5대 보안·무과금 Eval 회귀 평가 (토큰 소모 0)
+.venv/bin/python server/eval_runner.py
+
+# 2) 서버 전체 단위 테스트 (단독 실행 권장, Chrome 테스트는 백그라운드/headless)
 cd server && ../.venv/bin/python -m unittest discover -s . -p 'test_*.py'
 
-# Discord OpenClaw 플러그인 테스트
-cd discord && node --test
+# 3) Discord OpenClaw 플러그인 테스트
+node --test discord/plugin.test.cjs
 
-# 모바일 정적 분석 및 테스트
+# 4) 모바일 정적 분석 및 위젯/단위 테스트
 cd mobile && flutter analyze && flutter test
 ```
 

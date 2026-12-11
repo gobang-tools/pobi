@@ -10,7 +10,7 @@ from agent_memory import KST, _atomic_write_json_0600, _clean_safe_str
 from ledger import LedgerError
 
 MAX_SLOTS = 40
-_ALLOWED_KINDS = frozenset({'rail', 'bus', 'dining', 'naver_booking', 'watch', 'event'})
+_ALLOWED_KINDS = frozenset({'rail', 'bus', 'dining', 'naver_booking', 'watch', 'event', 'gcal', 'ics'})
 _ACTIVE_STATUSES = frozenset({'confirmed', 'ready_for_approval', 'pre_confirm', 'booking_pending', 'scheduled'})
 
 
@@ -47,13 +47,15 @@ def detect_schedule_conflicts(slots: list[dict], *, window_minutes: int = 120) -
 
     for idx in range(len(parsed)):
         a_dt, a = parsed[idx]
-        a_key = f"{a.get('kind', '')}:{a.get('id', a.get('title', idx))}"
+        a_ident = a.get('id') or f"{a.get('title') or ''}:{idx}"
+        a_key = f"{a.get('kind', '')}:{a_ident}"
         for j in range(idx + 1, len(parsed)):
             b_dt, b = parsed[j]
             diff_sec = (b_dt - a_dt).total_seconds()
             if diff_sec > limit_sec:
                 break
-            b_key = f"{b.get('kind', '')}:{b.get('id', b.get('title', j))}"
+            b_ident = b.get('id') or f"{b.get('title') or ''}:{j}"
+            b_key = f"{b.get('kind', '')}:{b_ident}"
             if a_key == b_key:
                 continue
             pair_id = tuple(sorted((a_key, b_key)))
@@ -105,7 +107,21 @@ class ReservationLedger:
         return [row for row in raw if isinstance(row, dict) and row.get('id')]
 
     def _save_locked(self, rows: list[dict]) -> None:
-        _atomic_write_json_0600(self.path, rows[-MAX_SLOTS:])
+        cutoff = datetime.now(KST) - timedelta(hours=1)
+        active_future = []
+        others = []
+        for row in rows:
+            dt = parse_kst_iso(row.get('start_at'))
+            if row.get('status') in _ACTIVE_STATUSES and dt is not None and dt >= cutoff:
+                active_future.append(row)
+            else:
+                others.append(row)
+        if len(active_future) >= MAX_SLOTS:
+            trimmed = active_future[-MAX_SLOTS:]
+        else:
+            keep_other = MAX_SLOTS - len(active_future)
+            trimmed = others[-keep_other:] + active_future if keep_other > 0 else active_future
+        _atomic_write_json_0600(self.path, trimmed[-MAX_SLOTS:])
 
     def upsert_slot(
         self,
@@ -161,7 +177,7 @@ class ReservationLedger:
         high = ref + timedelta(days=max(1, horizon_days))
         with self._lock:
             rows = list(self._load_locked())
-        result: list[dict] = []
+        result: list[tuple[datetime, dict]] = []
         for row in rows:
             if row.get('status') not in _ACTIVE_STATUSES:
                 continue
@@ -169,6 +185,6 @@ class ReservationLedger:
             if dt is None:
                 continue
             if low <= dt <= high:
-                result.append(row)
-        result.sort(key=lambda r: str(r.get('start_at') or ''))
-        return result
+                result.append((dt, row))
+        result.sort(key=lambda pair: pair[0])
+        return [row for _, row in result]

@@ -18,6 +18,7 @@ class _ReadinessApi extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path == '/v1/readiness') {
       if (failReadiness) throw const Problem('요청을 찾을 수 없습니다.', 404);

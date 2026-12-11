@@ -5,6 +5,7 @@ import 'package:pobi_mobile/desk.dart';
 import 'package:pobi_mobile/grocery_import.dart';
 import 'package:pobi_mobile/grocery_page.dart';
 import 'package:pobi_mobile/grocery_repeat.dart';
+import 'package:pobi_mobile/grocery_said_items.dart';
 import 'package:pobi_mobile/pobi_chat.dart';
 
 import 'widget_test.dart' show FakeApi, Memory, paired, screenFont, screenshot;
@@ -72,6 +73,7 @@ class _Api extends FakeApi {
     String path, {
     String? token,
     Json? body,
+    Map<String, String>? headers,
   }) async {
     if (path == '/v1/repurchase/owner/overview') {
       priorCalls++;
@@ -158,7 +160,11 @@ void main() {
     api = _Api(memory);
     desk = await paired(memory, api);
   });
-  Future<void> page(WidgetTester t, {GroceryRepeatRequest? repeat}) async {
+  Future<void> page(
+    WidgetTester t, {
+    GroceryRepeatRequest? repeat,
+    List<Json> saidItems = const [],
+  }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(410, 860);
     addTearDown(t.view.resetPhysicalSize);
@@ -170,7 +176,7 @@ void main() {
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: pobiTheme(font: font),
-          home: GroceryPage(desk: desk, repeat: repeat),
+          home: GroceryPage(desk: desk, repeat: repeat, saidItems: saidItems),
         ),
       ),
     );
@@ -594,6 +600,110 @@ void main() {
     expect(find.text('장바구니 비교'), findsOneWidget);
     expect(api.listCalls, 2);
     expect(api.writes, isEmpty);
+  });
+
+  const saidSentence =
+      '내일 아침에 먹을 샤브샤브 밀키트랑 애호박 새벽배송으로 시키려는데 장바구니 총액 어디가 제일 낫지?';
+  String fieldText(WidgetTester t, Finder f) =>
+      t.widget<TextFormField>(f).controller!.text;
+
+  testWidgets('문장에서 읽은 품목이 새 장바구니 양식에 채워져 열린다', (t) async {
+    await page(t, saidItems: groceryItemsSaid(saidSentence));
+    expect(find.text('새 장바구니'), findsOneWidget);
+    expect(fieldText(t, _field('상품명').at(0)), '샤브샤브 밀키트');
+    expect(fieldText(t, _field('상품명').at(1)), '애호박');
+    expect(fieldText(t, _field('장바구니 이름')), '샤브샤브 밀키트 · 애호박');
+    expect(find.textContaining('말씀하신 품목'), findsOneWidget);
+    expect(find.textContaining('지난 주문의 품목'), findsNothing);
+    expect(api.writes, isEmpty);
+    await t.enterText(_field('규격·옵션').at(0), '2인분');
+    await t.enterText(_field('규격·옵션').at(1), '1개');
+    await _tap(t, find.text('장바구니 저장'));
+    expect(api.writes.single.$1, 'create');
+    expect(api.writes.single.$2['items'], [
+      {'name': '샤브샤브 밀키트', 'spec': '2인분', 'quantity': 1},
+      {'name': '애호박', 'spec': '1개', 'quantity': 1},
+    ]);
+    expect(find.text('견적 미입력'), findsNWidgets(3));
+  });
+
+  testWidgets('채워진 양식에서 뒤로 가면 저장 없이 장보기 기록으로 돌아간다', (t) async {
+    await page(t, saidItems: groceryItemsSaid(saidSentence));
+    await _tap(t, find.byType(BackButton));
+    expect(find.text('우리 집 장보기'), findsOneWidget);
+    expect(find.textContaining('아직 장바구니가 없어요'), findsOneWidget);
+    expect(_field('상품명'), findsNothing);
+    await _tap(t, find.byTooltip('다시 조회'));
+    expect(_field('상품명'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('장보기 기록을 읽지 못하면 양식을 열지 않고 다시 읽은 뒤 연다', (t) async {
+    api.offline = true;
+    await page(t, saidItems: groceryItemsSaid(saidSentence));
+    expect(_field('상품명'), findsNothing);
+    api.offline = false;
+    await _tap(t, find.text('최신 기록 다시 읽기'));
+    expect(fieldText(t, _field('상품명').at(0)), '샤브샤브 밀키트');
+  });
+
+  Future<void> chat(WidgetTester t, String prompt) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(410, 860);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(
+      MaterialApp(
+        home: PobiChatPage(
+          desk: desk,
+          onReview: (_, _) async {},
+          onPortfolio: () async {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), prompt);
+    await t.testTextInput.receiveAction(TextInputAction.send);
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('채팅에서 말한 새 품목이 양식에 담기고 답은 장부가 하는 일만 말한다', (t) async {
+    await chat(t, saidSentence);
+    expect(find.text('새 장바구니'), findsOneWidget);
+    expect(fieldText(t, _field('상품명').at(0)), '샤브샤브 밀키트');
+    expect(fieldText(t, _field('상품명').at(1)), '애호박');
+    expect(api.writes, isEmpty);
+    await _tap(t, find.byType(BackButton));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('샤브샤브 밀키트 · 애호박'), findsOneWidget);
+    expect(find.textContaining('가격을 자동으로 찾지는 않아요'), findsOneWidget);
+    expect(find.text('우리 집 장보기'), findsOneWidget);
+  });
+
+  testWidgets('앞 차례에 말한 품목은 "싼 걸로 비교해" 같은 다음 말에서 양식에 담긴다', (t) async {
+    await chat(t, '우리 영감님 드실 두유 한 박스 시켜야 쓰겠는데');
+    expect(_field('상품명'), findsNothing);
+    await t.enterText(find.byType(TextField), '검은콩 든 비싼 거 말고 아까 그 싼 놈으로 비교해바');
+    await t.testTextInput.receiveAction(TextInputAction.send);
+    await t.pumpAndSettle();
+    expect(fieldText(t, _field('상품명')), '두유');
+    expect(fieldText(t, _field('규격·옵션')), '한 박스');
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('맥을 연결하지 않았으면 품목을 적어 두었다고 말하지 않는다', (t) async {
+    final memory = Memory();
+    desk = Desk(FakeApi(memory), memory);
+    await chat(t, saidSentence);
+    expect(find.textContaining('적어 두었어요'), findsNothing);
+    expect(_field('상품명'), findsNothing);
+  });
+
+  testWidgets('품목을 말하지 않은 장보기 문장은 양식을 열지 않는다', (t) async {
+    await chat(t, '우리 집 장보기');
+    expect(_field('상품명'), findsNothing);
+    expect(find.textContaining('아직 장바구니가 없어요'), findsOneWidget);
   });
 
   test('일반 장보기·재구매·열차와 지난 주문 비교를 구분한다', () {
